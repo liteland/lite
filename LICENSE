@@ -1,0 +1,68 @@
+# All Rights Reserved License
+
+Project: Lite
+
+Maintainer: Hossain Khademian
+
+Copyright © 2026 Hossain Khademian. All rights reserved.
+
+This is a strictly proprietary, all-rights-reserved notice. Lite is not open-source software, and no license, right, or permission of any kind is granted under this document. Making source code or project materials visible or accessible does not grant permission to use, execute, copy, modify, redistribute, commercialize, or provide services using them.
+
+Unless explicitly excluded in writing by the Maintainer, this notice applies to the current version and all previous revisions, commits, releases, branches, tags, snapshots, and archived copies of Lite.
+
+## 1. All rights reserved — no license granted
+
+All rights in Lite—including its source code, specifications, designs, documentation, test suites, build scripts, models, data arrangements, branding assets, and compiled or generated artifacts—are exclusively reserved by Hossain Khademian and the respective rightsholders.
+
+No license, right, or permission—express, implied, by estoppel, or otherwise—is granted to any individual, team, or organization to use, execute, build, copy, modify, redistribute, or otherwise exploit Lite for any personal, non-commercial, commercial, production, enterprise, academic, research, or institutional purpose without a separate prior written agreement signed by the Maintainer. Statutory permissions and exceptions that cannot be waived remain as stated in section 8.
+
+This notice applies strictly to the original works, implementations, documentation, and assets authored by or assigned to the rightsholders of Lite. It does not claim ownership over underlying general ideas, abstract concepts, public algorithms, open standards, or standalone third-party tools and dependencies.
+
+## 2. Strict prohibitions on source code, outputs, and project materials
+
+Without prior express written authorization signed by the Maintainer, no person or entity may, in whole or in part, directly or indirectly:
+
+1. **Distribute or transfer**: Distribute, redistribute, publish, sell, rent, lease, lend, sublicense, or transfer Lite, its source code, documentation, or any compiled binaries, libraries, or runtime outputs produced by or derived from Lite;
+2. **Share or mirror**: Share, copy, mirror, re-host, upload, or expose Lite or any excerpt thereof to any third party, public or private repository, team workspace, or external service;
+3. **Modify or derive**: Edit, modify, adapt, translate, port, reverse-engineer, decompile, or create derivative or competing works based on Lite;
+4. **Host or commercialize**: Embed, host, expose, resell, or use any part of Lite in any product, consulting engagement, client work, or service for others.
+
+Third-party libraries, packages, and components included in, bundled with, or referenced by Lite remain governed by their own respective licenses and notices. This notice does not restrict any rights granted directly by those third-party licenses for those standalone third-party components, and does not grant any right to copy, modify, redistribute, or use Lite's own materials, integrations, modifications, or the combined Lite work.
+
+## 3. Separate written agreements and modifications
+
+Any permission to use, execute, copy, modify, redistribute, commercialize, or provide a service using Lite requires a separate written agreement signed by the Maintainer before the activity begins. No such permission is granted by silence, public visibility, issue discussion, contribution, or this notice alone.
+
+Unless the Maintainer expressly agrees otherwise in writing, any separate agreement that authorizes source-code modification, publication, redistribution, or service use must require the licensee to provide the complete corresponding source and all changes to the Maintainer without charge, promptly as they are made and again on request, and to grant the Maintainer exclusive worldwide rights of use in the licensee's own changes, regardless of how small or stylistic a change is.
+
+No person may claim ownership of the original Lite materials. Rights in third-party changes can be granted only by a written agreement signed by the person who created or controls those changes.
+
+## 4. Automated access, AI/ML training, and text and data mining
+
+Bots, agents, crawlers, scrapers, automated clients, and other automated systems have no permission to access, copy, index, or use Lite source code, documentation, test suites, data, pages, or outputs for artificial intelligence (AI), machine learning (ML), or large language model (LLM) training, pre-training, fine-tuning, reinforcement learning, retrieval-augmented generation (RAG), vector database indexing, embedding, synthetic dataset generation, benchmark inclusion, bulk extraction, dataset creation, text or data mining (TDM), evaluation, or automated code-generation ingestion.
+
+The Maintainer expressly reserves all rights to opt out of text and data mining under Article 4(3) of EU Directive 2019/790 (DSM Directive) and applicable statutory text and data mining opt-out laws and any equivalent laws worldwide, subject to the mandatory statutory exceptions stated in section 8.
+
+## 5. Trademarks and brand identity
+
+All rights in the names "Lite", "LiteScript", and "Liteland" and all associated names, wordmarks, logos, icons, and visual identity assets are exclusively reserved by Hossain Khademian. No right or license to use any mark or imply endorsement, sponsorship, or affiliation is granted without prior written permission signed by the Maintainer.
+
+## 6. No warranty
+
+Lite and all project materials are provided "as is" and "as available," without any express or implied warranty, promise, or guarantee, including as to accuracy, completeness, currency, fitness, availability, security, or suitability for any purpose.
+
+## 7. Limitation of liability
+
+The Maintainer and contributors accept no responsibility or liability for any access, use, or misuse of Lite or project materials, or for any claim, loss, damage, cost, decision, action, omission, or consequence connected with access to, inability to use, copying, modification, distribution, commercial use, service provision, automated processing, or reliance on any part of Lite. This includes errors, omissions, misleading or outdated material, conduct by users or automated systems, lost income, revenue, or benefits, regulatory or tax penalties, business interruption, and data loss. This limitation is subject to section 8.
+
+## 8. Reservation of changes and governing terms
+
+The Maintainer reserves the right at any time to change, modify, supersede, restrict, suspend, or revoke this notice and any separate permissions, including with respect to any preexisting distributions, downloads, copies, releases, snapshots, or previous revisions of Lite. No prior visibility, publication, distribution, or availability creates any implied, vested, perpetual, or irrevocable grant, and no previous, lapsed, or future access or use outside an active signed written agreement is covered.
+
+Statutory permissions, exceptions, authorship rights, and liability that cannot be waived or excluded under applicable law remain unaffected. This clause applies throughout this notice and the [Lite Access Terms](TERMS_OF_USE.md). If a separate written license signed by the Maintainer conflicts with this document, the signed separate license controls strictly for the scope it expressly covers.
+
+For written licensing inquiries, contact the Maintainer via https://github.com/HKhademian.
+
+---
+
+*Template information (non-governing): Based on All Rights Reserved License v1.1.0 ([repository](https://github.com/HKhademian/licenses), [v1.1.0](https://github.com/HKhademian/licenses/tree/v1.1.0)). Only the text in this file governs Lite. Remove this note and the "All Rights Reserved License" template reference if substantive terms are modified.*
