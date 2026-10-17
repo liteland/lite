@@ -1,0 +1,52 @@
+[submodule ".agents"]
+	path = .agents
+	url = ../agents.git
+	branch = dev
+[submodule "benchmark"]
+	path = benchmark
+	url = ../benchmarks.git
+	branch = dev
+[submodule "bootstrap/seeds"]
+	path = bootstrap/seeds
+	url = ../seeds.git
+	branch = dev
+[submodule "brand"]
+	path = brand
+	url = ../brand.git
+	branch = dev
+[submodule "docs"]
+	path = docs
+	url = ../docs.git
+	branch = dev
+[submodule "editors"]
+	path = editors
+	url = ../editors.git
+	branch = dev
+[submodule "igniter"]
+	path = igniter
+	url = ../igniter.git
+	branch = dev
+[submodule "language"]
+	path = language
+	url = ../language.git
+	branch = dev
+[submodule "lib"]
+	path = lib
+	url = ../std.git
+	branch = dev
+[submodule "research"]
+	path = research
+	url = ../research.git
+	branch = dev
+[submodule "samples"]
+	path = samples
+	url = ../samples.git
+	branch = dev
+[submodule "site"]
+	path = site
+	url = ../site.git
+	branch = dev
+[submodule "tools"]
+	path = tools
+	url = ../cli.git
+	branch = dev
