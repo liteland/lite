@@ -1,12 +1,2 @@
-.agent/
 node_modules/
 *.tsbuildinfo
-.cache/
-.lite-cache/
-/dist/
-
-# Local-only reports and scratch files
-/tmp/
-
-# Coordination ledger live runtime state (gitignored; written by Lite Coordination Ledger)
-.agents/ledger/live/
