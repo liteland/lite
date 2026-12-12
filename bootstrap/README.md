@@ -2,7 +2,7 @@
 
 This directory tracks **two** Lite-generated v2 bootstrap seeds in version control alongside their lightweight host shims:
 
-1. **`compiler.c`** — Checked-in standalone C11 bootstrap compiler generated directly from [`lib/lite/compiler/root.lts`](lite://repo/lib/lite/compiler/root.lts). Any standard C11 compiler (`cc -std=c11 -Wall -Wextra -Werror -O2 bootstrap/compiler.c -o dist/bootstrap/litec`) builds the native v2 compiler binary (`litec`) with **zero Node.js dependency** and **zero `-lm` dependency**.
+1. **`compiler.c`** — Checked-in standalone C11 bootstrap compiler generated directly from [`lib/lite/compiler/root.lts`](lite://repo/lib/lite/compiler/root.lts). Any standard C11 compiler (`cc -std=c11 -Wall -Wextra -Werror -O2 bootstrap/seeds/compiler.c -o dist/bootstrap/litec`) builds the native v2 compiler binary (`litec`) with **zero Node.js dependency** and **zero `-lm` dependency**.
 2. **`compiler.wasm`** — Checked-in standalone Direct `.wasm` bootstrap compiler generated from the same Lite source graph, runnable under Node.js via [`compiler-wasm-host.ts`](lite://repo/bootstrap/compiler-wasm-host.ts) and inside the browser Playground.
 3. **`igniter.ts`** — Thin Node.js bootstrap launcher that compiles `compiler.c` into `dist/bootstrap/litec` (or runs `compiler.wasm`) and ignites all native CLI tools in `dist/tools/`.
 

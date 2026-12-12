@@ -1,8 +1,8 @@
 # Lite
 
-[![Test](https://github.com/HKhademian/Lite/actions/workflows/test.yml/badge.svg)](https://github.com/HKhademian/Lite/actions/workflows/test.yml)
-[![Pages](https://github.com/HKhademian/Lite/actions/workflows/pages.yml/badge.svg)](https://github.com/HKhademian/Lite/actions/workflows/pages.yml)
-[![Release](https://github.com/HKhademian/Lite/actions/workflows/release.yml/badge.svg)](https://github.com/HKhademian/Lite/actions/workflows/release.yml)
+[![Test](https://github.com/liteland/lite/actions/workflows/test.yml/badge.svg)](https://github.com/liteland/lite/actions/workflows/test.yml)
+[![Pages](https://github.com/liteland/lite/actions/workflows/pages.yml/badge.svg)](https://github.com/liteland/lite/actions/workflows/pages.yml)
+[![Release](https://github.com/liteland/lite/actions/workflows/release.yml/badge.svg)](https://github.com/liteland/lite/actions/workflows/release.yml)
 
 **Lite is light.**
 
@@ -14,8 +14,8 @@ Lite is **one language** with three progressive mastery tiers—no separate "beg
 
 | Tier | Audience | What You Use | Entry Points |
 |---|---|---|---|
-| **Start** | Beginners & first-time visitors | Simple first, zero scare: `:=`, `var` / `mut`, records & enums, exhaustive `match`, `Option` / `Result`, `List` / `String`, `async` / `gen`, and `FileSystem` via `context` | [Hello Lite (Browser)](https://hkhademian.github.io/Lite/learn/getting-started/hello-lite.html) · [Start Here](docs/start-here.md) · [Learn](https://hkhademian.github.io/Lite/learn/) · [Gym](https://hkhademian.github.io/Lite/gym/) |
-| **Build** | Everyday developers | Modules & bottom-of-file imports, `interface` / `impl` composition, `T!` fallibles, cooperative `async` / `gen` / `flow`, lexical `context(...)`, `lite fmt`, `lite lsp`, and packages | [Handbook](https://hkhademian.github.io/Lite/docs/handbook/overview-and-setup.html) · [Language Tour](docs/tour.md) · [Modules](https://hkhademian.github.io/Lite/modules/) · [Examples](language/examples/README.md) |
+| **Start** | Beginners & first-time visitors | Simple first, zero scare: `:=`, `var` / `mut`, records & enums, exhaustive `match`, `Option` / `Result`, `List` / `String`, `async` / `gen`, and `FileSystem` via `context` | [Hello Lite (Browser)](https://liteland.github.io/lite/learn/getting-started/hello-lite.html) · [Start Here](docs/start-here.md) · [Learn](https://liteland.github.io/lite/learn/) · [Gym](https://liteland.github.io/lite/gym/) |
+| **Build** | Everyday developers | Modules & bottom-of-file imports, `interface` / `impl` composition, `T!` fallibles, cooperative `async` / `gen` / `flow`, lexical `context(...)`, `lite fmt`, `lite lsp`, and packages | [Handbook](https://liteland.github.io/lite/docs/handbook/overview-and-setup.html) · [Language Tour](docs/tour.md) · [Modules](https://liteland.github.io/lite/modules/) · [Examples](language/examples/README.md) |
 | **Master** | Systems & compiler experts | **Zero Magic** pure-Lite stdlib (`List`/`Map`/`Set`/`SoA` over `lib/lite/intrinsic/`), **Zero-`'a`** memory safety (`Slice<T>`, `= ?` definite init, 3 parameter modes—read-only, `mut`, `var`, with no `out` keyword), `#Packed` / `#Overlap` / `Simd` / `SoA<R>`, `--freestanding` C11/WASM, and embeddable `LiteVM` (`liblitevm.h`) | [Compiler Reference](docs/compiler/README.md) · [Portable LiteVM & Freestanding](docs/portable-vm-and-embedding.md) · [LiteMIR & LiteCode](docs/litemir-and-litecode.md) · [Benchmarks](docs/benchmarks.md) |
 
 ## Multi-Target Execution & Domains
@@ -45,13 +45,13 @@ Lite is **one language** with three progressive mastery tiers—no separate "beg
 
 ## Quickstart
 
-Open [Hello Lite](https://hkhademian.github.io/Lite/learn/getting-started/hello-lite.html) and click **Run** to execute Lite directly in your browser (compiled via Direct `.wasm` with zero local setup).
+Open [Hello Lite](https://liteland.github.io/lite/learn/getting-started/hello-lite.html) and click **Run** to execute Lite directly in your browser (compiled via Direct `.wasm` with zero local setup).
 
 To run locally, use Git and a C11 compiler (`cc`, `clang`, or `gcc`) on your path:
 
 ```sh
-git clone https://github.com/HKhademian/Lite.git
-cd Lite
+git clone --recurse-submodules https://github.com/liteland/lite.git
+cd lite
 ./bin/lite run language/examples/foundations/io/double-sum.lts
 ```
 
@@ -67,11 +67,11 @@ The [Start Here guide](docs/start-here.md) walks through your first program, the
 
 ## Learn & Explore
 
-- [Handbook](https://hkhademian.github.io/Lite/docs/handbook/overview-and-setup.html) — progressive guide to supported syntax and everyday programming in Lite.
-- [Learn](https://hkhademian.github.io/Lite/learn/) — interactive browser lessons and guided projects.
-- [Gym](https://hkhademian.github.io/Lite/gym/) — hands-on drills and katas with instant verification.
-- [Language tour](https://hkhademian.github.io/Lite/docs/design/tour.html) — skim the syntax through short runnable examples.
-- [Modules](https://hkhademian.github.io/Lite/modules/) and [CLI tools](https://hkhademian.github.io/Lite/tools/) — look up imports, library functions, and commands.
+- [Handbook](https://liteland.github.io/lite/docs/handbook/overview-and-setup.html) — progressive guide to supported syntax and everyday programming in Lite.
+- [Learn](https://liteland.github.io/lite/learn/) — interactive browser lessons and guided projects.
+- [Gym](https://liteland.github.io/lite/gym/) — hands-on drills and katas with instant verification.
+- [Language tour](https://liteland.github.io/lite/docs/design/tour.html) — skim the syntax through short runnable examples.
+- [Modules](https://liteland.github.io/lite/modules/) and [CLI tools](https://liteland.github.io/lite/tools/) — look up imports, library functions, and commands.
 - [Examples](language/examples/README.md) & [Samples](samples/README.md) — focused micro-examples and full interactive programs.
 - [White paper](docs/white-paper.md) — philosophy and design criteria.
 - [Implementation status](docs/implementation-status.md) and [design index](docs/README.md) — shipped coverage vs. planned roadmap tracks.
@@ -88,4 +88,4 @@ Lite is alpha software; the compiler currently supports a growing subset of the 
 - [Releases](docs/release-automation.md) & [Changelog](CHANGELOG.md) — versioning, gates, and milestones.
 - [Contributing](CONTRIBUTING.md) — development workflow and tests.
 
-Licensed under [All Rights Reserved](LICENSE).
+Proprietary software — [All Rights Reserved](LICENSE) (`ARR v1.1.0`). See [Access Terms](TERMS_OF_USE.md).

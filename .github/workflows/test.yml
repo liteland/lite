@@ -2,8 +2,9 @@ name: Test
 
 on:
   push:
-    branches: ['**']
+    branches: [dev]
   pull_request:
+    branches: [dev]
   workflow_dispatch:
   workflow_call:
 
@@ -24,6 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -50,6 +53,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -72,6 +77,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -94,6 +101,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -116,6 +125,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -138,6 +149,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -171,6 +184,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -193,6 +208,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:

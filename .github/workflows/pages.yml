@@ -2,25 +2,7 @@ name: Pages
 
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/pages.yml'
-      - 'site/**'
-      - 'brand/**'
-      - 'docs/**'
-      - '!docs/discussions/**'
-      - 'language/**'
-      - 'samples/**'
-      - 'lib/**'
-      - '!lib/tests/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'igniter/**'
-      - 'tools/src/**'
-      - 'CONTRIBUTING.md'
-      - 'editors/vscode/README.md'
-      - 'lite.lt'
-      - '$preload.lt'
+    branches: [dev]
   workflow_dispatch:
 
 permissions:
@@ -33,17 +15,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      deploy: ${{ steps.check.outputs.deploy }}
+    steps:
+      - id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+          COMMITS_JSON: ${{ toJson(github.event.commits) }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node -e '
+            const msg = process.env.HEAD_MSG || "";
+            let found = msg.includes("[deploy-pages]");
+            try {
+              const commits = JSON.parse(process.env.COMMITS_JSON || "[]");
+              if (Array.isArray(commits)) {
+                for (const c of commits) {
+                  if (c && typeof c.message === "string" && c.message.includes("[deploy-pages]")) {
+                    found = true;
+                  }
+                }
+              }
+            } catch {}
+            console.log(found ? "Found [deploy-pages] marker." : "No [deploy-pages] marker; skipping Pages deploy.");
+            process.exit(found ? 0 : 1);
+          ' && echo "deploy=true" >> "$GITHUB_OUTPUT" || echo "deploy=false" >> "$GITHUB_OUTPUT"
+
   build:
-    if: github.event_name == 'workflow_dispatch' || github.event.repository.private == false
+    needs: gate
+    if: needs.gate.outputs.deploy == 'true' && (github.event_name == 'workflow_dispatch' || github.event.repository.private == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version-file: igniter/.node-version
+      - name: Verify bootstrap seed SHA-256 matches bootstrap/seed.ts
+        run: |
+          node -e '
+            import { createHash } from "node:crypto";
+            import { readFileSync } from "node:fs";
+            import { seed } from "./bootstrap/seed.ts";
+            const h = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
+            if (h("bootstrap/seeds/compiler.c") !== seed.cArtifactSha256) throw new Error("compiler.c SHA mismatch");
+            if (h("bootstrap/seeds/compiler.wasm") !== seed.wasmArtifactSha256) throw new Error("compiler.wasm SHA mismatch");
+            console.log("Verified bootstrap/seeds/compiler.{c,wasm} SHA-256 against bootstrap/seed.ts");
+          ' --input-type=module
       - name: Install igniter dependencies
         run: npm ci --prefix igniter
       - name: Restore content-addressed Lite compiler and site caches
@@ -55,9 +84,9 @@ jobs:
             dist/compiler-cache
             dist/tools
             dist/cache
-          key: lite-pages-v3-${{ runner.os }}-${{ hashFiles('bootstrap/seed.ts', 'bootstrap/compiler.wasm', 'bootstrap/compiler.c', 'site/wasm-runtime.ts', 'lib/**', '!lib/tests/**', 'tools/src/**', 'site/src/**') }}
+          key: lite-pages-v4-${{ runner.os }}-${{ hashFiles('bootstrap/seed.ts', 'bootstrap/seeds/compiler.wasm', 'bootstrap/seeds/compiler.c', 'site/wasm-runtime.ts', 'lib/**', '!lib/tests/**', 'tools/src/**', 'site/src/**') }}
           restore-keys: |
-            lite-pages-v3-${{ runner.os }}-
+            lite-pages-v4-${{ runner.os }}-
       - name: Build and verify the public showcase site
         run: ./site/build.ts --verbose
       - name: Run site checks

@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Zero-Node.js native C11 3-generation self-hosting fixed-point verification.
-# Bootstraps directly from tracked bootstrap/compiler.c using only cc.
+# Bootstraps directly from tracked bootstrap/seeds/compiler.c using only cc.
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -53,7 +53,7 @@ hash_file() {
     fi
 }
 
-SEED_C="$ROOT/bootstrap/compiler.c"
+SEED_C="$ROOT/bootstrap/seeds/compiler.c"
 SEED_TS="$ROOT/bootstrap/seed.ts"
 C_ROOT="$ROOT/lib/lite/compiler/root.lts"
 
@@ -66,7 +66,7 @@ SEED_HASH=$(hash_file "$SEED_C")
 RECORDED_HASH=$(grep '"cArtifactSha256"' "$SEED_TS" | sed -E 's/.*"cArtifactSha256":[[:space:]]*"([^"]+)".*/\1/')
 
 if [ -n "$RECORDED_HASH" ] && [ "$SEED_HASH" != "$RECORDED_HASH" ]; then
-    echo "self-host-c: bootstrap/compiler.c hash mismatch against seed.ts" >&2
+    echo "self-host-c: bootstrap/seeds/compiler.c hash mismatch against seed.ts" >&2
     echo "  file:     $SEED_HASH" >&2
     echo "  seed.ts:  $RECORDED_HASH" >&2
     exit 1
@@ -76,7 +76,7 @@ CC_OPT="${LITE_SELF_HOST_C_OPT:--O1}"
 LITE_OPT="${LITE_SELF_HOST_LITE_OPT:--Oz}"
 CFLAGS="-std=c11 -Wall -Wextra -Werror $CC_OPT"
 
-echo "self-host-c: compiling tracked bootstrap/compiler.c (Gen 0)..."
+echo "self-host-c: compiling tracked bootstrap/seeds/compiler.c (Gen 0)..."
 "$CC_BIN" $CFLAGS "$SEED_C" -o "$OUT_DIR/lite-gen0"
 
 echo "self-host-c: Gen 0 -> Gen 1 (compiling lib/lite/compiler/root.lts, $LITE_OPT)..."
@@ -109,8 +109,8 @@ if [ "$H1" != "$H2" ] || [ "$H2" != "$H3" ]; then
 fi
 
 if [ "$H3" != "$SEED_HASH" ]; then
-    echo "self-host-c: FAIL (generation-3.c differs from tracked bootstrap/compiler.c)" >&2
+    echo "self-host-c: FAIL (generation-3.c differs from tracked bootstrap/seeds/compiler.c)" >&2
     exit 1
 fi
 
-echo "self-host-c: PASS (3-generation native C11 fixed point matches tracked bootstrap/compiler.c)"
+echo "self-host-c: PASS (3-generation native C11 fixed point matches tracked bootstrap/seeds/compiler.c)"

@@ -175,9 +175,9 @@ function readSeedInfo(rootDir: string): SeedInfo {
   if (!cArtifactSha256 || !wasmArtifactSha256 || !sourceSha256) {
     throw new Error('ignite: missing v2 seed hashes in bootstrap/seed.ts');
   }
-  const seedCHash = sha256File(join(rootDir, 'bootstrap/compiler.c'));
+  const seedCHash = sha256File(join(rootDir, 'bootstrap/seeds/compiler.c'));
   if (seedCHash !== cArtifactSha256) {
-    throw new Error('ignite: bootstrap/compiler.c hash mismatch against seed.ts');
+    throw new Error('ignite: bootstrap/seeds/compiler.c hash mismatch against seed.ts');
   }
   return { compilerVersion, cArtifactSha256, wasmArtifactSha256, sourceSha256 };
 }
@@ -187,7 +187,7 @@ function resolveCc(): string {
   const res = spawnSync(cc, ['--version'], { encoding: 'utf8' });
   if (res.error || res.status !== 0) {
     throw new Error(
-      `ignite: no working C compiler (${cc}) found; bootstrap/compiler.wasm is available for zero-CC WASM compilation`,
+      `ignite: no working C compiler (${cc}) found; bootstrap/seeds/compiler.wasm is available for zero-CC WASM compilation`,
     );
   }
   return cc;
@@ -197,7 +197,7 @@ function ensureBootstrapCompiler(rootDir: string, cc: string, seed: SeedInfo, fo
   const bootDir = join(rootDir, 'dist/bootstrap');
   mkdirSync(bootDir, { recursive: true });
 
-  const trackedWasm = join(rootDir, 'bootstrap/compiler.wasm');
+  const trackedWasm = join(rootDir, 'bootstrap/seeds/compiler.wasm');
   const distWasm = join(bootDir, 'compiler.wasm');
   if (isFile(trackedWasm) && (force || sha256File(distWasm) !== seed.wasmArtifactSha256)) {
     copyFileSync(trackedWasm, distWasm);
@@ -227,7 +227,7 @@ function ensureBootstrapCompiler(rootDir: string, cc: string, seed: SeedInfo, fo
     }
   }
 
-  const seedCPath = join(rootDir, 'bootstrap/compiler.c');
+  const seedCPath = join(rootDir, 'bootstrap/seeds/compiler.c');
   const tmpBin = join(bootDir, `.litec.${process.pid}.tmp`);
   const ccRes = spawnSync(cc, ['-std=c11', '-O2', '-fno-strict-aliasing', seedCPath, '-o', tmpBin], {
     cwd: rootDir,

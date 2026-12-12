@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Zero-Node.js native C11 CLI builder.
-# Bootstraps directly from tracked bootstrap/compiler.c using only cc,
+# Bootstraps directly from tracked bootstrap/seeds/compiler.c using only cc,
 # producing standalone native binaries: lite-compile-c, lite-build, and lite-fmt.
 set -eu
 
@@ -35,7 +35,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-SEED_C="$ROOT/bootstrap/compiler.c"
+SEED_C="$ROOT/bootstrap/seeds/compiler.c"
 if [ ! -f "$SEED_C" ]; then
     echo "build-native-cli: missing tracked bootstrap source: $SEED_C" >&2
     exit 1
@@ -47,7 +47,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 CFLAGS="-std=c11 -Wall -Wextra -Werror -O3"
 
-echo "build-native-cli: building lite-compile-c from bootstrap/compiler.c..."
+echo "build-native-cli: building lite-compile-c from bootstrap/seeds/compiler.c..."
 "$CC_BIN" $CFLAGS "$SEED_C" -o "$OUT_DIR/lite-compile-c"
 
 echo "build-native-cli: building lite-build from tools/src/build.lts..."
