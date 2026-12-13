@@ -28,6 +28,7 @@ pub default<Y, R = Unit> Flow<Y, R> as FlowSugar<Y, R>;
 
 { Array } := import "type/array";
 { Bool } := import "type/bool";
+{ CallableView, CallableMut } := import "type/callable";
 { Error, Panic, Result } := import "type/error";
 { Float } := import "type/float";
 { RangeExclusive, RangeFrom, RangeFull, RangeInclusive, RangeToExclusive, RangeToInclusive } := import "type/indexable";
