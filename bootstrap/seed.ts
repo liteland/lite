@@ -6,7 +6,7 @@ export const seed = {
   "artifact": "compiler.c",
   "recorded": "2026-12-14",
   "note": "Checked-in Lite v2 C11 (compiler.c) and Direct WASM (compiler.wasm) bootstrap compilers with lean Node igniter (igniter.ts); both reach 3-generation byte-identical fixed points and byte-identical cross-bootstrap C11 parity.",
-  "igniterSha256": "98614e3c3e45298449835aa633ad86e46f263ac7bf81fb2889b88b09cbcadcf8",
+  "igniterSha256": "2a72739ac4bb5be3d576386a63b04ecad571182ae3a0d595624894f27cbdbc9d",
   "sourceSha256": "c426f61df5d03a8aa892f975f5a022beb6c86a18ab9164f7ab479354e1eef09f",
   "artifactSha256": "f477de6226ebbdc4372d6b48f2ed550d811b3f2af493e7249748ffec3f97ac3b",
   "cArtifact": "compiler.c",
