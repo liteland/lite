@@ -2,7 +2,7 @@ name: Pages
 
 on:
   push:
-    branches: [dev]
+    branches: [pages]
   workflow_dispatch:
 
 permissions:
@@ -15,50 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    outputs:
-      deploy: ${{ steps.check.outputs.deploy }}
-    steps:
-      - id: check
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          HEAD_MSG: ${{ github.event.head_commit.message }}
-          COMMITS_JSON: ${{ toJson(github.event.commits) }}
-        run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          node -e '
-            const msg = process.env.HEAD_MSG || "";
-            let reason = msg.includes("[deploy-pages]") ? "[deploy-pages] marker in head commit" : "";
-            try {
-              const commits = JSON.parse(process.env.COMMITS_JSON || "[]");
-              if (Array.isArray(commits)) {
-                for (const c of commits) {
-                  if (!c || typeof c !== "object") continue;
-                  if (!reason && typeof c.message === "string" && c.message.includes("[deploy-pages]")) {
-                    reason = "[deploy-pages] marker in commit";
-                  }
-                  const touched = [
-                    ...(Array.isArray(c.modified) ? c.modified : []),
-                    ...(Array.isArray(c.added) ? c.added : []),
-                  ];
-                  if (!reason && touched.includes("bootstrap/seed.ts")) {
-                    reason = "bootstrap/seed.ts updated";
-                  }
-                }
-              }
-            } catch {}
-            console.log(reason ? `Triggering Pages deploy (${reason}).` : "No [deploy-pages] marker or bootstrap/seed.ts update; skipping Pages deploy.");
-            process.exit(reason ? 0 : 1);
-          ' && echo "deploy=true" >> "$GITHUB_OUTPUT" || echo "deploy=false" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: gate
-    if: needs.gate.outputs.deploy == 'true' && (github.event_name == 'workflow_dispatch' || github.event.repository.private == false)
+    if: github.event_name == 'workflow_dispatch' || github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -117,8 +75,6 @@ jobs:
         uses: actions/deploy-pages@v4
 
   dispatch-pages:
-    needs: gate
-    if: needs.gate.outputs.deploy == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
