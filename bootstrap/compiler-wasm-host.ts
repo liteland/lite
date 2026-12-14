@@ -71,34 +71,6 @@ export async function createNodeFsHost({ args = ["compiler.wasm"], cwd = process
       stdinPos += take;
       return slice;
     },
-    fsOpen(p, mode) {
-      try {
-        const fd = fs.openSync(path.resolve(cwd, p), mode === 0 ? "r" : (mode === 2 ? "a" : "w"));
-        openFds.add(fd);
-        return fd;
-      } catch { return -1; }
-    },
-    fsRead(fd, cap) {
-      if (fd === 0) return this.readStdin(cap);
-      try {
-        const buf = Buffer.allocUnsafe(cap >>> 0);
-        const n = fs.readSync(fd, buf, 0, buf.length, null);
-        return new Uint8Array(buf.buffer, buf.byteOffset, n);
-      } catch { return null; }
-    },
-    fsWrite(fd, bytes) { try { return fs.writeSync(fd, bytes); } catch { return -1; } },
-    fsClose(fd) {
-      try {
-        if (openFds.has(fd)) { fs.closeSync(fd); openFds.delete(fd); }
-        return 0;
-      } catch { return -1; }
-    },
-    fsKind(p) {
-      try {
-        const st = fs.statSync(path.resolve(cwd, p));
-        return st.isFile() ? 1 : (st.isDirectory() ? 2 : 3);
-      } catch { return 0; }
-    },
     fsListDir(p) {
       try { return fs.readdirSync(path.resolve(cwd, p)).filter((n) => n !== "." && n !== "..").sort().join("\n"); }
       catch { return null; }
@@ -178,21 +150,10 @@ export async function createNodeFsHost({ args = ["compiler.wasm"], cwd = process
 /** Instantiates and runs `compiler.wasm` against either Node FS or Virtual FS host. */
 export async function runCompilerWasm(wasmSource, host) {
   let mem = null;
-  const u8 = () => new Uint8Array(mem.buffer);
-  const dv = () => new DataView(mem.buffer);
-  const readStr = (ptr, len) => td.decode(u8().subarray(ptr >>> 0, (ptr >>> 0) + (len >>> 0)));
-  const writeBytes = (outPtr, outCap, srcBytes) => {
-    if (srcBytes.length <= (outCap >>> 0)) u8().set(srcBytes, outPtr >>> 0);
-    return srcBytes.length | 0;
-  };
   const outChunks = [];
   const errChunks = [];
-  let panicMsg = "";
-  const encodedArgs = (host.args || ["compiler.wasm"]).map((a) => te.encode(String(a) + "\0"));
-  let totalArgBytes = 0;
-  for (const b of encodedArgs) totalArgBytes += b.length;
 
-  const getEnv = (k) => (host.env && Object.prototype.hasOwnProperty.call(host.env, k) ? host.env[k] : process.env[k]);
+  const getEnv = (k) => (host.env && Object.prototype.hasOwnProperty.call(host.env, k) ? host.env[k] : undefined);
   const liteHost = createLiteHostCore({
     getMem: () => mem,
     writeOutBytes: (b) => outChunks.push(b),
@@ -207,79 +168,18 @@ export async function runCompilerWasm(wasmSource, host) {
   const mod = wasmSource instanceof WebAssembly.Module ? wasmSource : await WebAssembly.compile(wasmSource);
   const inst = await WebAssembly.instantiate(mod, {
     lite_host: liteHost,
-    /* Legacy clang-wasm32 C-backend `env.lt_wasm_*` bridge (used only by `c-compiler-wasm.test.lts`). */
-    env: {
-      lt_wasm_write(fd, ptr, len) {
-        const copy = new Uint8Array(u8().subarray(ptr >>> 0, (ptr >>> 0) + (len >>> 0)));
-        (fd === 2 ? errChunks : outChunks).push(copy);
-        return len | 0;
-      },
-      lt_wasm_read(fd, ptr, cap) {
-        if (fd !== 0) return 0;
-        const data = host.readStdin(cap >>> 0);
-        if (data.length > 0) u8().set(data, ptr >>> 0);
-        return data.length | 0;
-      },
-      lt_wasm_exit(code) { throw new WasmExit(code | 0); },
-      lt_wasm_panic(ptr, len) { panicMsg = readStr(ptr, len); errChunks.push(te.encode(panicMsg)); },
-      lt_wasm_clock_ns(rt) {
-        return rt ? BigInt(Date.now()) * 1000000n : (typeof process !== "undefined" && process.hrtime ? process.hrtime.bigint() : BigInt(Math.round(performance.now() * 1000000)));
-      },
-      lt_wasm_args_sizes_get(argcPtr, bufSzPtr) {
-        dv().setUint32(argcPtr >>> 0, encodedArgs.length >>> 0, true);
-        dv().setUint32(bufSzPtr >>> 0, totalArgBytes >>> 0, true);
-        return 0;
-      },
-      lt_wasm_args_get(argvPtr, bufPtr) {
-        const v = dv(), m = u8();
-        let off = 0;
-        for (let i = 0; i < encodedArgs.length; i++) {
-          const b = encodedArgs[i], addr = (bufPtr >>> 0) + off;
-          v.setUint32((argvPtr >>> 0) + i * 4, addr >>> 0, true);
-          m.set(b, addr);
-          off += b.length;
-        }
-        return 0;
-      },
-      lt_wasm_fs_open(pPtr, pLen, mode) { return host.fsOpen(readStr(pPtr, pLen), mode | 0) | 0; },
-      lt_wasm_fs_read(fd, bufPtr, cap) {
-        const data = host.fsRead(fd | 0, cap >>> 0);
-        if (!data) return -1;
-        if (data.length > 0) u8().set(data, bufPtr >>> 0);
-        return data.length | 0;
-      },
-      lt_wasm_fs_write(fd, bufPtr, len) { return host.fsWrite(fd | 0, u8().subarray(bufPtr >>> 0, (bufPtr >>> 0) + (len >>> 0))) | 0; },
-      lt_wasm_fs_close(fd) { return host.fsClose(fd | 0) | 0; },
-      lt_wasm_fs_kind(pPtr, pLen) { return host.fsKind(readStr(pPtr, pLen)) | 0; },
-      lt_wasm_fs_list_dir(pPtr, pLen, outPtr, outCap) {
-        const text = host.fsListDir(readStr(pPtr, pLen));
-        return text === null ? -1 : writeBytes(outPtr, outCap, te.encode(text));
-      },
-      lt_wasm_fs_realpath(pPtr, pLen, outPtr, outCap) {
-        const rp = host.fsRealpath(readStr(pPtr, pLen));
-        return rp === null ? -1 : writeBytes(outPtr, outCap, te.encode(rp));
-      },
-      lt_wasm_fs_mkdir(pPtr, pLen) { return host.fsMkdir(readStr(pPtr, pLen)) | 0; },
-      lt_wasm_fs_remove(pPtr, pLen) { return host.fsRemove(readStr(pPtr, pLen)) | 0; },
-      lt_wasm_proc_cwd(outPtr, outCap) { return writeBytes(outPtr, outCap, te.encode(host.cwd || "/")); },
-      lt_wasm_proc_env(nPtr, nLen, outPtr, outCap) {
-        const val = host.env ? host.env[readStr(nPtr, nLen)] : undefined;
-        return val === undefined || val === null ? -1 : writeBytes(outPtr, outCap, te.encode(String(val)));
-      },
-    },
   });
   mem = inst.exports.memory;
 
   let exitCode = 0;
   try {
-    if (typeof inst.exports.lt_wasm_main === "function") exitCode = inst.exports.lt_wasm_main() | 0;
-    else if (typeof inst.exports._start === "function") {
+    if (typeof inst.exports._start === "function") {
       const r = inst.exports._start();
       exitCode = typeof r === "number" ? (r | 0) : 0;
     }
   } catch (e) {
     if (e instanceof WasmExit) exitCode = e.code;
-    else { exitCode = 1; if (!panicMsg) errChunks.push(te.encode(String(e?.stack || e))); }
+    else { exitCode = 1; errChunks.push(te.encode(String(e?.stack || e))); }
   }
   const concat = (arr) => {
     let n = 0; for (const c of arr) n += c.length;
