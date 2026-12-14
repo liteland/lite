@@ -114,7 +114,6 @@ function toolForEntry(rawEntry: string): string {
   const base = basename(rawEntry);
   const parentDir = dirname(rawEntry);
   const parent = basename(parentDir);
-  const grandparent = basename(dirname(parentDir));
   switch (base) {
     case 'igniter':
     case 'igniter-c':
@@ -128,16 +127,11 @@ function toolForEntry(rawEntry: string): string {
     case 'lite-doctor': return 'check';
     case 'lite-test': return 'test-runner';
     case 'ci.ts': return 'ci';
-    case 'self-host.ts': return 'self-host';
-    case 'corpus-parity.ts': return 'corpus-parity';
     case 'compiler-performance.ts': return 'compiler-performance';
     case 'compiler-worker.ts': return 'compiler-worker';
     case 'text-cache.ts': return 'text-cache';
     case 'serve.ts': return parent === 'site' ? 'site-serve' : '';
-    case 'build.ts':
-      if (parent === 'scripts' && grandparent === 'compiler') return 'compiler-build';
-      if (parent === 'scripts' && grandparent === 'vscode') return 'vscode-build';
-      return 'challenge-build';
+    case 'build.ts': return 'challenge-build';
     case 'build_benchmark_euler.ts': return 'challenge-build-euler';
     case 'build_benchmark_leetcode.ts': return 'challenge-build-leetcode';
     case 'build_tests.ts': return 'challenge-build-tests';
@@ -148,7 +142,6 @@ function toolForEntry(rawEntry: string): string {
     case 'query.ts': return 'challenge-query';
     case 'validate.ts': return 'challenge-validate';
     case 'validate_benchmark.ts': return 'challenge-validate-benchmark';
-    case 'release.ts': return parent === 'scripts' ? 'compiler-release' : '';
     default:
       if (base.startsWith('lite-') && base.length > 5) return base.slice(5);
       return '';
@@ -532,7 +525,6 @@ function igniteTool(
     }
     const finalPath = join(distDir, name);
     renameSync(tmpBin, finalPath);
-    rmSync(join(distDir, `${name}.ts`), { force: true });
 
     const seen = new Set<string>();
     const dependencies: { path: string; sha256: string }[] = [];
@@ -658,7 +650,7 @@ function main(): void {
   let lto: LtoMode = envFlags.lto;
   let wipe = baseEntry === 'lite-wipe';
   let jsonOutput = false;
-  let skipTsOnly = false;
+  let skipExternal = false;
   let checkMode = false;
   let verifyAfter = false;
   let installDeps = true;
@@ -671,7 +663,7 @@ function main(): void {
     const arg = rawArgs[i]!;
     if (arg === '-h' || arg === '--help') {
       process.stdout.write(
-        'Usage: ./bin/lite-ignite [--target c|auto] [--c] [--lto=off|thin|full] [--no-section-gc] [--force] [--clean] [--wipe [--no-install] [--no-check] [--verify]] [--jobs N] [--skip-ts-only] [--json] [TOOL...]\n',
+        'Usage: ./bin/lite-ignite [--target c|auto] [--c] [--lto=off|thin|full] [--no-section-gc] [--force] [--clean] [--wipe [--no-install] [--no-check] [--verify]] [--jobs N] [--skip-external] [--json] [TOOL...]\n',
       );
       process.exit(0);
     } else if (arg === '--no-section-gc') {
@@ -696,8 +688,8 @@ function main(): void {
       verifyAfter = true;
     } else if (arg === '--json') {
       jsonOutput = true;
-    } else if (arg === '--skip-ts-only') {
-      skipTsOnly = true;
+    } else if (arg === '--skip-external') {
+      skipExternal = true;
     } else if (arg === '--check') {
       checkMode = true;
     } else if (arg === '--no-check') {
@@ -797,7 +789,7 @@ function main(): void {
   ensureBootstrapCompiler(rootDir, ccInfo, seed, buildFlags, force);
 
   const targets = selected.length > 0 ? selected : listToolNames(rootDir);
-  const allowSkipExternal = skipTsOnly || selected.length === 0;
+  const allowSkipExternal = skipExternal || selected.length === 0;
   const results: ToolResult[] = [];
   for (const name of targets) {
     results.push(igniteTool(rootDir, name, ccInfo, seed, buildFlags, force, allowSkipExternal));
@@ -812,7 +804,7 @@ function main(): void {
 
   if (jsonOutput) {
     const emitted = results
-      .filter((r) => r.target !== 'skipped' || skipTsOnly)
+      .filter((r) => r.target !== 'skipped' || skipExternal)
       .map((r) => ({ name: r.name, target: r.target, path: r.path, sha256: r.sha256, rebuilt: r.rebuilt }));
     process.stdout.write(JSON.stringify({ target: 'c', tools: emitted, checked: checkMode }, null, 2) + '\n');
   } else {
