@@ -19,6 +19,7 @@ pub default Array<T, N> as ArraySugar<T, N>;
 pub default SliceView<T> as SliceViewSugar<T>;
 pub default mut SliceMut<T> as SliceMutSugar<T>;
 pub default List<T> as CollectBuilder<T>;
+pub default StringPlusBuilder as PlusBuilder<String, String>;
 pub default Option<T> as OptionSugar<T>;
 pub default<T, E = Error> Result<T, E> as ResultSugar<T, E>;
 pub default Panic as PanicSugar<String>;
@@ -62,9 +63,11 @@ _ := import "type/iterable";
     GenSugar,
     OptionSugar,
     PanicSugar,
+    PlusBuilder,
     ResultSugar,
     SliceMutSugar,
     SliceViewSugar,
+    StringPlusBuilder,
     TaskSugar
 } := import "type/sugar";
 _ := import "type/syncable";
