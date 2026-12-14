@@ -107,3 +107,20 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      - name: Trigger liteland.github.io repository_dispatch
+        env:
+          DISPATCH_TOKEN: ${{ secrets.PAGES_DISPATCH_TOKEN || secrets.SUBMODULES_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "No PAGES_DISPATCH_TOKEN or SUBMODULES_TOKEN configured; skipping liteland.github.io dispatch."
+            exit 0
+          fi
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $DISPATCH_TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/liteland/liteland.github.io/dispatches" \
+            -d "{\"event_type\":\"lite-pages-deployed\",\"client_payload\":{\"ref\":\"$GITHUB_REF_NAME\",\"sha\":\"$GITHUB_SHA\",\"page_url\":\"$PAGE_URL\"}}"
