@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Lean Node.js bootstrap launcher & v2 C11 tool igniter for LiteScript. */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -18,7 +18,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 type SeedInfo = Readonly<{
@@ -566,6 +566,141 @@ function igniteTool(
   }
 }
 
+const CORE_TOOLS: readonly string[] = [
+  'cli', 'bootstrap', 'ignite', 'build', 'run', 'check', 'test',
+  'test-runner', 'fmt', 'verify', 'xray', 'compile', 'lsp', 'cache',
+];
+
+type SpawnResult = Readonly<{ status: number | null; stdout: string; stderr: string; error?: Error }>;
+
+function runSpawnAsync(cmd: string, args: readonly string[], cwd: string): Promise<SpawnResult> {
+  return new Promise((resolvePromise) => {
+    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    child.stdout?.on('data', (c: Buffer) => outChunks.push(c));
+    child.stderr?.on('data', (c: Buffer) => errChunks.push(c));
+    child.on('error', (error) => {
+      resolvePromise({
+        status: null,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+        error,
+      });
+    });
+    child.on('close', (status) => {
+      resolvePromise({
+        status,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+      });
+    });
+  });
+}
+
+async function igniteToolAsync(
+  rootDir: string,
+  name: string,
+  ccInfo: CcInfo,
+  seed: SeedInfo,
+  flags: IgniteBuildFlags,
+  force: boolean,
+  allowSkipExternal: boolean,
+  litecPath: string,
+): Promise<ToolResult> {
+  if (EXTERNAL_ONLY_TOOLS.has(name)) {
+    if (allowSkipExternal) {
+      return { name, target: 'skipped', path: '', sha256: '', rebuilt: false };
+    }
+    throw new Error(`ignite: ${name} requires external Node/HTTP/TS host bindings and cannot be ignited as a native v2 C11 binary`);
+  }
+  const srcPath = join(rootDir, 'tools/src', `${name}.lts`);
+  if (!isFile(srcPath)) {
+    throw new Error(`ignite: unknown tool "${name}" (missing ${srcPath})`);
+  }
+  const distDir = join(rootDir, 'dist/tools');
+  const toolCcOpt = '-O1';
+  if (!force) {
+    const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, toolCcOpt, flags);
+    if (cached) return { name, target: 'c', path: cached.path, sha256: cached.sha256, rebuilt: false };
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'lite-ignite-v2-'));
+  const tmpBin = join(distDir, `.${name}.${process.pid}.tmp`);
+  try {
+    const cPath = join(workDir, `${name}.c`);
+    const depsTxt = join(workDir, 'deps.txt');
+    const compRes = await runSpawnAsync(
+      litecPath,
+      ['-Os', '--emit=c', '--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath],
+      rootDir,
+    );
+    if (compRes.error || compRes.status !== 0) {
+      const detail = compRes.error ? compRes.error.message : (compRes.stderr || compRes.stdout).trim();
+      throw new Error(`ignite: v2 C11 compile failed for ${name}: ${detail}`);
+    }
+
+    const cSource = readFileSync(cPath, 'utf8');
+    const extraFlags: string[] = [];
+    if (process.platform === 'darwin' && cSource.includes('LITE_LINK_FRAMEWORKS: Cocoa CoreGraphics')) {
+      extraFlags.push('-framework', 'Cocoa', '-framework', 'CoreGraphics');
+    }
+    const ccArgs = buildIgniteCcArgs(ccInfo, toolCcOpt, flags, cPath, tmpBin, extraFlags);
+    const ccRes = await runSpawnAsync(ccInfo.cc, ccArgs, rootDir);
+    if (ccRes.error || ccRes.status !== 0) {
+      const detail = ccRes.error ? ccRes.error.message : (ccRes.stderr || ccRes.stdout).trim();
+      throw new Error(`ignite: cc failed for ${name}: ${detail}`);
+    }
+
+    chmodSync(tmpBin, 0o755);
+    const artSha = sha256File(tmpBin);
+    if (!artSha) {
+      throw new Error(`ignite: output binary missing for ${name}`);
+    }
+    const finalPath = join(distDir, name);
+    renameSync(tmpBin, finalPath);
+
+    const seen = new Set<string>();
+    const dependencies: { path: string; sha256: string }[] = [];
+    const addDep = (rawPath: string): void => {
+      const abs = isAbsolute(rawPath) ? rawPath : resolve(rootDir, rawPath);
+      const rel = toRelPosix(rootDir, abs);
+      if (!isValidRelPath(rel) || seen.has(rel)) return;
+      const hash = sha256File(abs);
+      if (!hash) return;
+      seen.add(rel);
+      dependencies.push({ path: rel, sha256: hash });
+    };
+    addDep(srcPath);
+    if (isFile(depsTxt)) {
+      for (const line of readFileSync(depsTxt, 'utf8').split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed) addDep(trimmed);
+      }
+    }
+
+    const prov = {
+      version: 2,
+      tool: name,
+      target: 'c',
+      optPreset: 'Os',
+      cc: ccInfo.cc,
+      ccOpt: toolCcOpt,
+      sectionGc: flags.sectionGc,
+      lto: flags.lto,
+      compilerArtifactSha256: seed.cArtifactSha256,
+      compilerSourceSha256: seed.sourceSha256,
+      artifactSha256: artSha,
+      dependencies,
+    };
+    writeFileSync(join(distDir, `${name}.provenance.json`), JSON.stringify(prov, null, 2) + '\n', 'utf8');
+    return { name, target: 'c', path: finalPath, sha256: artSha, rebuilt: true };
+  } finally {
+    rmSync(tmpBin, { force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
 function listToolNames(rootDir: string): string[] {
   return readdirSync(join(rootDir, 'tools/src'))
     .filter((f) => f.endsWith('.lts'))
@@ -603,7 +738,7 @@ function printVersion(label: string, component: string, rootDir: string, asJson:
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const rawEntry = process.argv[1] ?? '';
   const rootDir = findRepoRoot(rawEntry);
   if (!rootDir) {
@@ -653,6 +788,11 @@ function main(): void {
   let skipExternal = false;
   let checkMode = false;
   let verifyAfter = false;
+  let profile: 'all' | 'core' = 'all';
+  const envJobsRaw = process.env['LITE_IGNITE_JOBS']?.trim() ?? '';
+  let jobs = /^[1-9]\d*$/.test(envJobsRaw)
+    ? Number.parseInt(envJobsRaw, 10)
+    : Math.max(1, Math.min(availableParallelism(), 8));
   let installDeps = true;
   let ensureName = '';
   let runName = '';
@@ -719,6 +859,14 @@ function main(): void {
         process.stderr.write('ignite: invalid --jobs value (expected positive integer)\n');
         process.exit(2);
       }
+      jobs = Number.parseInt(val, 10);
+    } else if (arg === '--profile' || arg.startsWith('--profile=')) {
+      const val = arg.startsWith('--profile=') ? arg.slice(10) : rawArgs[++i];
+      if (val !== 'core' && val !== 'all') {
+        process.stderr.write(`ignite: invalid --profile value "${val ?? ''}" (expected core or all)\n`);
+        process.exit(2);
+      }
+      profile = val;
     } else if (arg === '--ensure') {
       const val = rawArgs[++i];
       if (!val) {
@@ -786,14 +934,45 @@ function main(): void {
     rmSync(join(rootDir, 'dist/bootstrap'), { recursive: true, force: true });
   }
 
-  ensureBootstrapCompiler(rootDir, ccInfo, seed, buildFlags, force);
+  const litecPath = ensureBootstrapCompiler(rootDir, ccInfo, seed, buildFlags, force);
 
-  const targets = selected.length > 0 ? selected : listToolNames(rootDir);
+  const allTools = listToolNames(rootDir);
+  const allSet = new Set(allTools);
+  const targets = selected.length > 0
+    ? selected
+    : (profile === 'core' ? CORE_TOOLS.filter((t) => allSet.has(t)) : allTools);
   const allowSkipExternal = skipExternal || selected.length === 0;
-  const results: ToolResult[] = [];
-  for (const name of targets) {
-    results.push(igniteTool(rootDir, name, ccInfo, seed, buildFlags, force, allowSkipExternal));
+
+  const distToolsDir = join(rootDir, 'dist/tools');
+  if (force && profile === 'core' && selected.length === 0) {
+    rmSync(distToolsDir, { recursive: true, force: true });
   }
+  mkdirSync(distToolsDir, { recursive: true });
+
+  const results: ToolResult[] = new Array(targets.length);
+  const workerCount = Math.max(1, Math.min(jobs, targets.length));
+  let nextIdx = 0;
+  let firstError: unknown = null;
+  const workers: Promise<void>[] = [];
+  for (let w = 0; w < workerCount; w += 1) {
+    workers.push((async () => {
+      while (firstError === null) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        if (idx >= targets.length) break;
+        try {
+          results[idx] = await igniteToolAsync(
+            rootDir, targets[idx]!, ccInfo, seed, buildFlags, force, allowSkipExternal, litecPath,
+          );
+        } catch (err) {
+          if (firstError === null) firstError = err;
+          break;
+        }
+      }
+    })());
+  }
+  await Promise.all(workers);
+  if (firstError !== null) throw firstError;
 
   if (verifyAfter) {
     const chk = spawnSync(join(rootDir, 'bin/lite'), ['doctor'], { cwd: rootDir, stdio: jsonOutput ? 'pipe' : 'inherit' });
@@ -814,9 +993,7 @@ function main(): void {
   }
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   process.stderr.write((err instanceof Error ? err.message : String(err)) + '\n');
   process.exit(1);
-}
+});
