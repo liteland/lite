@@ -1,8 +1,6 @@
 # Lite
 
-[![Test](https://github.com/liteland/lite/actions/workflows/test.yml/badge.svg)](https://github.com/liteland/lite/actions/workflows/test.yml)
 [![Pages](https://github.com/liteland/lite/actions/workflows/pages.yml/badge.svg)](https://github.com/liteland/lite/actions/workflows/pages.yml)
-[![Release](https://github.com/liteland/lite/actions/workflows/release.yml/badge.svg)](https://github.com/liteland/lite/actions/workflows/release.yml)
 
 **Lite is light.**
 
@@ -45,13 +43,13 @@ Lite is **one language** with three progressive mastery tiers—no separate "beg
 
 ## Quickstart
 
-Open [Hello Lite](https://liteland.github.io/learn/getting-started/hello-lite.html) and click **Run** to execute Lite directly in your browser (compiled via Direct `.wasm` with zero local setup).
+Open [Hello Lite](https://liteland.github.io/learn/getting-started/hello-lite.html) or the [Lite Playground](https://liteland.github.io/play/) and click **Run** to compile and execute Lite directly in your browser (powered by Direct `.wasm` with zero local setup).
 
-To run locally, use Git and a C11 compiler (`cc`, `clang`, or `gcc`) on your path:
+> **Note:** The compiler and standard library submodules are currently in private repositories; the browser Playground, [Learn](https://liteland.github.io/learn/), [Gym](https://liteland.github.io/gym/), and [Documentation](https://liteland.github.io/docs/handbook/overview-and-setup.html) are the primary public entry points.
+
+Local toolchain commands (for contributors with submodule access):
 
 ```sh
-git clone --recurse-submodules https://github.com/liteland/lite.git
-cd lite
 ./bin/lite run language/examples/foundations/io/double-sum.lts
 ```
 
@@ -63,7 +61,7 @@ Enter `7` and `5` on separate lines to get `24`. Build a native binary, compile 
 ./bin/lite run --target lvm language/examples/foundations/io/double-sum.lts
 ```
 
-The [Start Here guide](docs/start-here.md) walks through your first program, the three mastery tiers, and every shipped target command.
+The [Start Here guide](https://liteland.github.io/docs/start-here.html) walks through your first program, the three mastery tiers, and every shipped target command.
 
 ## Learn & Explore
 
