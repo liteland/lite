@@ -5,75 +5,11 @@ on:
     branches: [pages]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  build:
-    if: github.event_name == 'workflow_dispatch' || github.event.repository.private == false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          token: ${{ secrets.SUBMODULES_TOKEN }}
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: igniter/.node-version
-      - name: Verify bootstrap seed SHA-256 matches bootstrap/seed.ts
-        run: |
-          node -e '
-            import { createHash } from "node:crypto";
-            import { readFileSync } from "node:fs";
-            import { seed } from "./bootstrap/seed.ts";
-            const h = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
-            if (h("bootstrap/seeds/compiler.c") !== seed.cArtifactSha256) throw new Error("compiler.c SHA mismatch");
-            if (h("bootstrap/seeds/compiler.wasm") !== seed.wasmArtifactSha256) throw new Error("compiler.wasm SHA mismatch");
-            console.log("Verified bootstrap/seeds/compiler.{c,wasm} SHA-256 against bootstrap/seed.ts");
-          ' --input-type=module
-      - name: Install igniter dependencies
-        run: npm ci --prefix igniter
-      - name: Restore content-addressed Lite compiler and site caches
-        uses: actions/cache@v5
-        with:
-          path: |
-            dist/bootstrap
-            !dist/bootstrap/compiler.wasm
-            dist/compiler-cache
-            dist/tools
-            dist/cache
-          key: lite-pages-v4-${{ runner.os }}-${{ hashFiles('bootstrap/seed.ts', 'bootstrap/seeds/compiler.wasm', 'bootstrap/seeds/compiler.c', 'site/wasm-runtime.ts', 'lib/**', '!lib/tests/**', 'tools/src/**', 'site/src/**') }}
-          restore-keys: |
-            lite-pages-v4-${{ runner.os }}-
-      - name: Build and verify the public showcase site
-        run: ./site/build.ts --verbose
-      - name: Run site checks
-        env:
-          LITE_SITE_PREBUILT: '1'
-        run: node --test --test-concurrency=1 --test-reporter=spec site/features.test.ts site/build.test.ts
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist/site
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
-
   dispatch-pages:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
