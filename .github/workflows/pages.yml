@@ -16,7 +16,7 @@ jobs:
     steps:
       - name: Trigger liteland.github.io repository_dispatch
         env:
-          DISPATCH_TOKEN: ${{ secrets.PAGES_DISPATCH_TOKEN || secrets.SUBMODULES_TOKEN }}
+          DISPATCH_TOKEN: ${{ secrets.PAGES_DISPATCH_TOKEN || secrets.PAGES_DEPLOY_TOKEN || secrets.SUBMODULES_TOKEN }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
