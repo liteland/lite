@@ -572,6 +572,10 @@ export function createLiteHostCore(opts: LiteHostCoreOpts) {
     proc_last_stdout_buf(): bigint { return 0n; },
     proc_last_stderr_buf(): bigint { return 0n; },
     proc_last_err_buf(dstPtr: number, cap: number | bigint): bigint { return writeBytesToDst(te.encode('process execution unsupported in wasm runtime'), dstPtr, cap); },
+    proc_reset(): void {},
+    proc_push_arg(): void {},
+    proc_push_env(): void {},
+    proc_run_bytes_exec_flat(): bigint { return -1n; },
     pool_cpu_count(): bigint { return 1n; },
     host_surf_open(tp: number | bigint, tl: number | bigint, w: number | bigint, h: number | bigint): bigint {
       const sw = Math.max(1, Number(w) | 0), sh = Math.max(1, Number(h) | 0);
