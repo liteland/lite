@@ -477,7 +477,9 @@ function igniteTool(
     throw new Error(`ignite: unknown tool "${name}" (missing ${srcPath})`);
   }
 
-  const toolCcOpt = '-O1';
+  const isDevIgnite = process.env.LITE_IGNITE_DEV === '1';
+  const toolCcOpt = isDevIgnite ? '-O0' : '-O1';
+  const toolLiteOpt = isDevIgnite ? '-Odev' : '-Os';
   if (!force) {
     const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, toolCcOpt, flags);
     if (cached) {
@@ -495,7 +497,7 @@ function igniteTool(
     const depsTxt = join(workDir, 'deps.txt');
     const compRes = spawnSync(
       litecPath,
-      ['-Os', '--emit=c', '--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath],
+      [toolLiteOpt, '--emit=c', '--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath],
       { cwd: rootDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
     if (compRes.error || compRes.status !== 0) {
@@ -619,7 +621,9 @@ async function igniteToolAsync(
     throw new Error(`ignite: unknown tool "${name}" (missing ${srcPath})`);
   }
   const distDir = join(rootDir, 'dist/tools');
-  const toolCcOpt = '-O1';
+  const isDevIgnite = process.env.LITE_IGNITE_DEV === '1';
+  const toolCcOpt = isDevIgnite ? '-O0' : '-O1';
+  const toolLiteOpt = isDevIgnite ? '-Odev' : '-Os';
   if (!force) {
     const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, toolCcOpt, flags);
     if (cached) return { name, target: 'c', path: cached.path, sha256: cached.sha256, rebuilt: false };
@@ -632,7 +636,7 @@ async function igniteToolAsync(
     const depsTxt = join(workDir, 'deps.txt');
     const compRes = await runSpawnAsync(
       litecPath,
-      ['-Os', '--emit=c', '--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath],
+      [toolLiteOpt, '--emit=c', '--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath],
       rootDir,
     );
     if (compRes.error || compRes.status !== 0) {
