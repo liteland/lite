@@ -479,11 +479,22 @@ function igniteTool(
 
   const isDevIgnite = process.env.LITE_IGNITE_DEV === '1';
   const toolCcOpt = isDevIgnite ? '-O0' : '-O1';
-  const toolLiteOpt = isDevIgnite ? '-Odev' : '-Os';
+  // Seed litec fails #NoPanic under -Odev; keep -Os while cc -O0 cuts dev rebuilds to seconds.
+  const toolLiteOpt = '-Os';
+  // `cli` evaluates lite.lt manifests in-process via the bundled compiler; keeping it
+  // at -O1 avoids -O0 stack overflows and keeps dev CLI invocations fast.
+  const ccOpt = isDevIgnite && name === 'cli' ? '-O1' : toolCcOpt;
   if (!force) {
-    const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, toolCcOpt, flags);
+    const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, ccOpt, flags);
     if (cached) {
       return { name, target: 'c', path: cached.path, sha256: cached.sha256, rebuilt: false };
+    }
+    // Dev mode may reuse a validated production (-O1) artifact when present.
+    if (isDevIgnite && ccOpt !== '-O1') {
+      const prodCached = readValidToolCache(rootDir, name, seed, ccInfo.cc, '-O1', flags);
+      if (prodCached) {
+        return { name, target: 'c', path: prodCached.path, sha256: prodCached.sha256, rebuilt: false };
+      }
     }
   }
 
@@ -511,7 +522,7 @@ function igniteTool(
     if (process.platform === 'darwin' && cSource.includes('LITE_LINK_FRAMEWORKS: Cocoa CoreGraphics')) {
       extraFlags.push('-framework', 'Cocoa', '-framework', 'CoreGraphics');
     }
-    const ccArgs = buildIgniteCcArgs(ccInfo, toolCcOpt, flags, cPath, tmpBin, extraFlags);
+    const ccArgs = buildIgniteCcArgs(ccInfo, ccOpt, flags, cPath, tmpBin, extraFlags);
     const ccRes = spawnSync(ccInfo.cc, ccArgs, { cwd: rootDir, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
     if (ccRes.error || ccRes.status !== 0) {
       rmSync(tmpBin, { force: true });
@@ -553,7 +564,7 @@ function igniteTool(
       target: 'c',
       optPreset: 'Os',
       cc: ccInfo.cc,
-      ccOpt: toolCcOpt,
+      ccOpt: ccOpt,
       sectionGc: flags.sectionGc,
       lto: flags.lto,
       compilerArtifactSha256: seed.cArtifactSha256,
@@ -623,10 +634,21 @@ async function igniteToolAsync(
   const distDir = join(rootDir, 'dist/tools');
   const isDevIgnite = process.env.LITE_IGNITE_DEV === '1';
   const toolCcOpt = isDevIgnite ? '-O0' : '-O1';
-  const toolLiteOpt = isDevIgnite ? '-Odev' : '-Os';
+  // Seed litec fails #NoPanic under -Odev; keep -Os while cc -O0 cuts dev rebuilds to seconds.
+  const toolLiteOpt = '-Os';
+  // `cli` evaluates lite.lt manifests in-process via the bundled compiler; keeping it
+  // at -O1 avoids -O0 stack overflows and keeps dev CLI invocations fast.
+  const ccOpt = isDevIgnite && name === 'cli' ? '-O1' : toolCcOpt;
   if (!force) {
-    const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, toolCcOpt, flags);
+    const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, ccOpt, flags);
     if (cached) return { name, target: 'c', path: cached.path, sha256: cached.sha256, rebuilt: false };
+    // Dev mode may reuse a validated production (-O1) artifact when present.
+    if (isDevIgnite && ccOpt !== '-O1') {
+      const prodCached = readValidToolCache(rootDir, name, seed, ccInfo.cc, '-O1', flags);
+      if (prodCached) {
+        return { name, target: 'c', path: prodCached.path, sha256: prodCached.sha256, rebuilt: false };
+      }
+    }
   }
 
   const workDir = mkdtempSync(join(tmpdir(), 'lite-ignite-v2-'));
@@ -649,7 +671,7 @@ async function igniteToolAsync(
     if (process.platform === 'darwin' && cSource.includes('LITE_LINK_FRAMEWORKS: Cocoa CoreGraphics')) {
       extraFlags.push('-framework', 'Cocoa', '-framework', 'CoreGraphics');
     }
-    const ccArgs = buildIgniteCcArgs(ccInfo, toolCcOpt, flags, cPath, tmpBin, extraFlags);
+    const ccArgs = buildIgniteCcArgs(ccInfo, ccOpt, flags, cPath, tmpBin, extraFlags);
     const ccRes = await runSpawnAsync(ccInfo.cc, ccArgs, rootDir);
     if (ccRes.error || ccRes.status !== 0) {
       const detail = ccRes.error ? ccRes.error.message : (ccRes.stderr || ccRes.stdout).trim();
@@ -689,7 +711,7 @@ async function igniteToolAsync(
       target: 'c',
       optPreset: 'Os',
       cc: ccInfo.cc,
-      ccOpt: toolCcOpt,
+      ccOpt: ccOpt,
       sectionGc: flags.sectionGc,
       lto: flags.lto,
       compilerArtifactSha256: seed.cArtifactSha256,
