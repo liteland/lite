@@ -18,8 +18,196 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { availableParallelism, tmpdir, totalmem } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+const HEAVY_BUILD_LOCK_DIR = '/tmp/lite-heavy-build.lock';
+const HEAVY_BUILD_LOCK_PID_FILE = join(HEAVY_BUILD_LOCK_DIR, 'pid');
+let heavyLockDepth = 0;
+let heavyLockHooksInstalled = false;
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(sleepBuf, 0, 0, ms);
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'EPERM';
+  }
+}
+
+function releaseHeavyBuildLockForce(): void {
+  if (heavyLockDepth <= 0) return;
+  heavyLockDepth = 0;
+  try {
+    let ownerPid = 0;
+    if (existsSync(HEAVY_BUILD_LOCK_PID_FILE)) {
+      const raw = readFileSync(HEAVY_BUILD_LOCK_PID_FILE, 'utf8').replace(/\D+/g, '');
+      ownerPid = raw ? Number.parseInt(raw, 10) : 0;
+    }
+    if (!ownerPid || ownerPid === process.pid) {
+      rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
+    }
+  } catch {
+    // Best-effort cleanup on exit/signal.
+  }
+}
+
+function installHeavyLockHooks(): void {
+  if (heavyLockHooksInstalled) return;
+  heavyLockHooksInstalled = true;
+  process.on('exit', () => {
+    releaseHeavyBuildLockForce();
+  });
+  process.on('SIGINT', () => {
+    releaseHeavyBuildLockForce();
+    process.exit(130);
+  });
+  process.on('SIGTERM', () => {
+    releaseHeavyBuildLockForce();
+    process.exit(143);
+  });
+}
+
+function tryAcquireHeavyLockOnce(): boolean {
+  try {
+    mkdirSync(HEAVY_BUILD_LOCK_DIR);
+    writeFileSync(HEAVY_BUILD_LOCK_PID_FILE, `${process.pid}\n`, 'utf8');
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'EEXIST') throw err;
+    try {
+      if (existsSync(HEAVY_BUILD_LOCK_PID_FILE)) {
+        const raw = readFileSync(HEAVY_BUILD_LOCK_PID_FILE, 'utf8').replace(/\D+/g, '');
+        const ownerPid = raw ? Number.parseInt(raw, 10) : 0;
+        if (ownerPid > 0 && !isPidAlive(ownerPid)) {
+          process.stderr.write(`[heavy-lock] breaking stale lock held by dead pid ${ownerPid}\n`);
+          rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
+        }
+      } else if (existsSync(HEAVY_BUILD_LOCK_DIR)) {
+        const st = statSync(HEAVY_BUILD_LOCK_DIR);
+        if (Date.now() - st.mtimeMs > 2000) {
+          process.stderr.write('[heavy-lock] breaking stale lock without pid file\n');
+          rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
+        }
+      }
+    } catch {
+      // Lock raced with another waiter or owner; retry.
+    }
+    return false;
+  }
+}
+
+function readHeavyLockOwner(): string {
+  try {
+    if (existsSync(HEAVY_BUILD_LOCK_PID_FILE)) {
+      const raw = readFileSync(HEAVY_BUILD_LOCK_PID_FILE, 'utf8').replace(/\D+/g, '');
+      return raw || 'unknown';
+    }
+  } catch {
+    // Ignore transient read error.
+  }
+  return 'unknown';
+}
+
+function acquireHeavyBuildLockSync(label: string): () => void {
+  if (process.platform === 'win32' || process.env['LITE_HEAVY_LOCK_HELD'] === '1') {
+    return () => {};
+  }
+  installHeavyLockHooks();
+  if (heavyLockDepth > 0) {
+    heavyLockDepth += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      heavyLockDepth -= 1;
+    };
+  }
+  let waitedS = 0;
+  while (!tryAcquireHeavyLockOnce()) {
+    sleepSyncMs(1000);
+    waitedS += 1;
+    if (waitedS % 10 === 0) {
+      process.stderr.write(
+        `[heavy-lock] ${waitedS}s waiting for ${HEAVY_BUILD_LOCK_DIR} (owner pid=${readHeavyLockOwner()}, caller=${label})...\n`,
+      );
+    }
+  }
+  heavyLockDepth = 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    heavyLockDepth -= 1;
+    if (heavyLockDepth <= 0) {
+      heavyLockDepth = 0;
+      try {
+        const ownerRaw = existsSync(HEAVY_BUILD_LOCK_PID_FILE)
+          ? readFileSync(HEAVY_BUILD_LOCK_PID_FILE, 'utf8').replace(/\D+/g, '')
+          : '';
+        if (!ownerRaw || Number.parseInt(ownerRaw, 10) === process.pid) {
+          rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
+        }
+      } catch {
+        // Ignore cleanup failure.
+      }
+    }
+  };
+}
+
+async function acquireHeavyBuildLockAsync(label: string): Promise<() => void> {
+  if (process.platform === 'win32' || process.env['LITE_HEAVY_LOCK_HELD'] === '1') {
+    return () => {};
+  }
+  installHeavyLockHooks();
+  if (heavyLockDepth > 0) {
+    heavyLockDepth += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      heavyLockDepth -= 1;
+    };
+  }
+  let waitedS = 0;
+  while (!tryAcquireHeavyLockOnce()) {
+    await new Promise<void>((r) => setTimeout(r, 1000));
+    waitedS += 1;
+    if (waitedS % 10 === 0) {
+      process.stderr.write(
+        `[heavy-lock] ${waitedS}s waiting for ${HEAVY_BUILD_LOCK_DIR} (owner pid=${readHeavyLockOwner()}, caller=${label})...\n`,
+      );
+    }
+  }
+  heavyLockDepth = 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    heavyLockDepth -= 1;
+    if (heavyLockDepth <= 0) {
+      heavyLockDepth = 0;
+      try {
+        const ownerRaw = existsSync(HEAVY_BUILD_LOCK_PID_FILE)
+          ? readFileSync(HEAVY_BUILD_LOCK_PID_FILE, 'utf8').replace(/\D+/g, '')
+          : '';
+        if (!ownerRaw || Number.parseInt(ownerRaw, 10) === process.pid) {
+          rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
+        }
+      } catch {
+        // Ignore cleanup failure.
+      }
+    }
+  };
+}
 
 type SeedInfo = Readonly<{
   compilerVersion: string;
@@ -367,10 +555,17 @@ function ensureBootstrapCompiler(
   const seedCPath = join(rootDir, 'bootstrap/seeds/compiler.c');
   const tmpBin = join(bootDir, `.litec.${process.pid}.tmp`);
   const ccArgs = buildIgniteCcArgs(ccInfo, '-O2', flags, seedCPath, tmpBin);
-  const ccRes = spawnSync(ccInfo.cc, ccArgs, {
-    cwd: rootDir,
-    encoding: 'utf8',
-  });
+  const releaseLock = acquireHeavyBuildLockSync('igniter:bootstrap-litec');
+  const ccRes = (() => {
+    try {
+      return spawnSync(ccInfo.cc, ccArgs, {
+        cwd: rootDir,
+        encoding: 'utf8',
+      });
+    } finally {
+      releaseLock();
+    }
+  })();
   if (ccRes.error || ccRes.status !== 0) {
     rmSync(tmpBin, { force: true });
     const detail = ccRes.error ? ccRes.error.message : (ccRes.stderr || ccRes.stdout).trim();
@@ -503,6 +698,7 @@ function igniteTool(
   mkdirSync(distDir, { recursive: true });
 
   const workDir = mkdtempSync(join(tmpdir(), 'lite-ignite-v2-'));
+  const releaseLock = acquireHeavyBuildLockSync(`igniter:${name}`);
   try {
     const cPath = join(workDir, `${name}.c`);
     const depsTxt = join(workDir, 'deps.txt');
@@ -575,6 +771,7 @@ function igniteTool(
     writeFileSync(join(distDir, `${name}.provenance.json`), JSON.stringify(prov, null, 2) + '\n', 'utf8');
     return { name, target: 'c', path: finalPath, sha256: artSha, rebuilt: true };
   } finally {
+    releaseLock();
     rmSync(workDir, { recursive: true, force: true });
   }
 }
@@ -653,6 +850,7 @@ async function igniteToolAsync(
 
   const workDir = mkdtempSync(join(tmpdir(), 'lite-ignite-v2-'));
   const tmpBin = join(distDir, `.${name}.${process.pid}.tmp`);
+  const releaseLock = await acquireHeavyBuildLockAsync(`igniter:${name}`);
   try {
     const cPath = join(workDir, `${name}.c`);
     const depsTxt = join(workDir, 'deps.txt');
@@ -722,6 +920,7 @@ async function igniteToolAsync(
     writeFileSync(join(distDir, `${name}.provenance.json`), JSON.stringify(prov, null, 2) + '\n', 'utf8');
     return { name, target: 'c', path: finalPath, sha256: artSha, rebuilt: true };
   } finally {
+    releaseLock();
     rmSync(tmpBin, { force: true });
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -816,9 +1015,10 @@ async function main(): Promise<void> {
   let verifyAfter = false;
   let profile: 'all' | 'core' = 'all';
   const envJobsRaw = process.env['LITE_IGNITE_JOBS']?.trim() ?? '';
+  const defaultJobs = totalmem() <= 24 * 1024 ** 3 ? 1 : Math.max(1, Math.min(availableParallelism(), 8));
   let jobs = /^[1-9]\d*$/.test(envJobsRaw)
     ? Number.parseInt(envJobsRaw, 10)
-    : Math.max(1, Math.min(availableParallelism(), 8));
+    : defaultJobs;
   let installDeps = true;
   let ensureName = '';
   let runName = '';
