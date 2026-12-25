@@ -163,31 +163,52 @@ function acquireHeavyBuildLockSync(label: string): () => void {
   };
 }
 
+let heavyLockAsyncQueue: Promise<void> = Promise.resolve();
+
+function releaseHeavyLockDirIfOwned(): void {
+  try {
+    const ownerRaw = existsSync(HEAVY_BUILD_LOCK_PID_FILE)
+      ? readFileSync(HEAVY_BUILD_LOCK_PID_FILE, 'utf8').replace(/\D+/g, '')
+      : '';
+    if (!ownerRaw || Number.parseInt(ownerRaw, 10) === process.pid) {
+      rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
+    }
+  } catch {
+    // Ignore cleanup failure.
+  }
+}
+
 async function acquireHeavyBuildLockAsync(label: string): Promise<() => void> {
   if (process.platform === 'win32' || process.env['LITE_HEAVY_LOCK_HELD'] === '1') {
     return () => {};
   }
   installHeavyLockHooks();
-  if (heavyLockDepth > 0) {
-    heavyLockDepth += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      heavyLockDepth -= 1;
-    };
-  }
-  let waitedS = 0;
-  while (!tryAcquireHeavyLockOnce()) {
-    await new Promise<void>((r) => setTimeout(r, 1000));
-    waitedS += 1;
-    if (waitedS % 10 === 0) {
-      process.stderr.write(
-        `[heavy-lock] ${waitedS}s waiting for ${HEAVY_BUILD_LOCK_DIR} (owner pid=${readHeavyLockOwner()}, caller=${label})...\n`,
-      );
+  const prev = heavyLockAsyncQueue;
+  let releaseQueue!: () => void;
+  heavyLockAsyncQueue = new Promise<void>((resolve) => {
+    releaseQueue = resolve;
+  });
+  await prev;
+
+  try {
+    if (heavyLockDepth === 0) {
+      let waitedS = 0;
+      while (!tryAcquireHeavyLockOnce()) {
+        await new Promise<void>((r) => setTimeout(r, 1000));
+        waitedS += 1;
+        if (waitedS % 10 === 0) {
+          process.stderr.write(
+            `[heavy-lock] ${waitedS}s waiting for ${HEAVY_BUILD_LOCK_DIR} (owner pid=${readHeavyLockOwner()}, caller=${label})...\n`,
+          );
+        }
+      }
     }
+    heavyLockDepth += 1;
+  } catch (err) {
+    releaseQueue();
+    throw err;
   }
-  heavyLockDepth = 1;
+
   let released = false;
   return () => {
     if (released) return;
@@ -195,17 +216,9 @@ async function acquireHeavyBuildLockAsync(label: string): Promise<() => void> {
     heavyLockDepth -= 1;
     if (heavyLockDepth <= 0) {
       heavyLockDepth = 0;
-      try {
-        const ownerRaw = existsSync(HEAVY_BUILD_LOCK_PID_FILE)
-          ? readFileSync(HEAVY_BUILD_LOCK_PID_FILE, 'utf8').replace(/\D+/g, '')
-          : '';
-        if (!ownerRaw || Number.parseInt(ownerRaw, 10) === process.pid) {
-          rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
-        }
-      } catch {
-        // Ignore cleanup failure.
-      }
+      releaseHeavyLockDirIfOwned();
     }
+    releaseQueue();
   };
 }
 
