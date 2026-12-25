@@ -610,6 +610,14 @@ function ensureBootstrapCompiler(
   return litecPath;
 }
 
+function resolveHostLiteTarget(): string {
+  if (process.platform === 'linux') {
+    return process.arch === 'arm64' ? 'aarch64-linux-gnu' : 'linux-x64';
+  }
+  if (process.platform === 'win32') return 'win32';
+  return '';
+}
+
 function readValidToolCache(
   rootDir: string,
   name: string,
@@ -625,6 +633,7 @@ function readValidToolCache(
   try {
     const prov = JSON.parse(readFileSync(provPath, 'utf8')) as {
       target?: unknown;
+      hostTarget?: unknown;
       tool?: unknown;
       cc?: unknown;
       ccOpt?: unknown;
@@ -634,8 +643,10 @@ function readValidToolCache(
       artifactSha256?: unknown;
       dependencies?: unknown;
     };
+    const expectedHostTarget = resolveHostLiteTarget();
     if (
       prov.target !== 'c' ||
+      (expectedHostTarget !== '' && prov.hostTarget !== expectedHostTarget) ||
       prov.tool !== name ||
       prov.cc !== cc ||
       prov.ccOpt !== ccOpt ||
@@ -715,9 +726,22 @@ function igniteTool(
   try {
     const cPath = join(workDir, `${name}.c`);
     const depsTxt = join(workDir, 'deps.txt');
+    const hostTarget = resolveHostLiteTarget();
+    const compArgs = [
+      toolLiteOpt,
+      '--emit=c',
+      ...(hostTarget ? ['--target', hostTarget] : []),
+      '--root',
+      rootDir,
+      '--deps-out',
+      depsTxt,
+      srcPath,
+      '-o',
+      cPath,
+    ];
     const compRes = spawnSync(
       litecPath,
-      [toolLiteOpt, '--emit=c', '--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath],
+      compArgs,
       { cwd: rootDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
     if (compRes.error || compRes.status !== 0) {
@@ -771,6 +795,7 @@ function igniteTool(
       version: 2,
       tool: name,
       target: 'c',
+      ...(hostTarget ? { hostTarget } : {}),
       optPreset: 'Os',
       cc: ccInfo.cc,
       ccOpt: ccOpt,
@@ -867,9 +892,22 @@ async function igniteToolAsync(
   try {
     const cPath = join(workDir, `${name}.c`);
     const depsTxt = join(workDir, 'deps.txt');
+    const hostTarget = resolveHostLiteTarget();
+    const compArgs = [
+      toolLiteOpt,
+      '--emit=c',
+      ...(hostTarget ? ['--target', hostTarget] : []),
+      '--root',
+      rootDir,
+      '--deps-out',
+      depsTxt,
+      srcPath,
+      '-o',
+      cPath,
+    ];
     const compRes = await runSpawnAsync(
       litecPath,
-      [toolLiteOpt, '--emit=c', '--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath],
+      compArgs,
       rootDir,
     );
     if (compRes.error || compRes.status !== 0) {
@@ -920,6 +958,7 @@ async function igniteToolAsync(
       version: 2,
       tool: name,
       target: 'c',
+      ...(hostTarget ? { hostTarget } : {}),
       optPreset: 'Os',
       cc: ccInfo.cc,
       ccOpt: ccOpt,
