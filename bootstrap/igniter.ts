@@ -22,11 +22,18 @@ import { availableParallelism, tmpdir, totalmem } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const HEAVY_BUILD_LOCK_DIR =
-  (process.env['COORD_ENV_HEAVY_BUILD_LOCK_PATH'] ?? '').trim() || '/tmp/lite-heavy-build.lock';
+  (process.env['COORD_ENV_HEAVY_BUILD_LOCK_PATH'] ?? '').trim() || '/tmp/coord-heavy-build.lock';
 const HEAVY_BUILD_LOCK_PID_FILE = join(HEAVY_BUILD_LOCK_DIR, 'pid');
 let heavyLockDepth = 0;
 let heavyLockHooksInstalled = false;
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+
+function childEnvWithHeavyLock(): NodeJS.ProcessEnv {
+  if (heavyLockDepth > 0 || process.env['LITE_HEAVY_LOCK_HELD'] === '1') {
+    return { ...process.env, LITE_HEAVY_LOCK_HELD: '1' };
+  }
+  return process.env;
+}
 
 function sleepSyncMs(ms: number): void {
   Atomics.wait(sleepBuf, 0, 0, ms);
@@ -911,6 +918,7 @@ function ensureBootstrapCompiler(
       return spawnSync(ccInfo.cc, ccArgs, {
         cwd: rootDir,
         encoding: 'utf8',
+        env: childEnvWithHeavyLock(),
       });
     } finally {
       releaseLock();
@@ -1070,7 +1078,7 @@ type SpawnResult = Readonly<{ status: number | null; stdout: string; stderr: str
 
 function runSpawnAsync(cmd: string, args: readonly string[], cwd: string): Promise<SpawnResult> {
   return new Promise((resolvePromise) => {
-    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env: childEnvWithHeavyLock(), stdio: ['ignore', 'pipe', 'pipe'] });
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
     child.stdout?.on('data', (c: Buffer) => outChunks.push(c));
