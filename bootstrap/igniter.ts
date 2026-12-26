@@ -21,7 +21,8 @@ import {
 import { availableParallelism, tmpdir, totalmem } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-const HEAVY_BUILD_LOCK_DIR = '/tmp/lite-heavy-build.lock';
+const HEAVY_BUILD_LOCK_DIR =
+  (process.env['COORD_ENV_HEAVY_BUILD_LOCK_PATH'] ?? '').trim() || '/tmp/lite-heavy-build.lock';
 const HEAVY_BUILD_LOCK_PID_FILE = join(HEAVY_BUILD_LOCK_DIR, 'pid');
 let heavyLockDepth = 0;
 let heavyLockHooksInstalled = false;
@@ -382,6 +383,7 @@ type LtoMode = 'off' | 'thin' | 'full';
 type CcInfo = Readonly<{
   cc: string;
   family: CcFamily;
+  ccVersion: string;
   hasLld: boolean;
   hasLlvmGold: boolean;
 }>;
@@ -390,6 +392,36 @@ type IgniteBuildFlags = Readonly<{
   sectionGc: boolean;
   lto: LtoMode;
 }>;
+
+function parseLeadingPosInt(raw: string | undefined): number {
+  if (!raw) return 0;
+  const m = /^\s*(\d+)/.exec(raw);
+  if (!m) return 0;
+  const n = Number.parseInt(m[1]!, 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function resolveHostVcpu(): number {
+  const envCpu = parseLeadingPosInt(process.env['COORD_ENV_VCPU']);
+  if (envCpu > 0) return envCpu;
+  return Math.max(1, availableParallelism());
+}
+
+function resolveHostRamGiB(): number {
+  const envRam = parseLeadingPosInt(process.env['COORD_ENV_RAM_GIB']);
+  if (envRam > 0) return envRam;
+  const gib = Math.floor(totalmem() / 1024 ** 3);
+  return gib > 0 ? gib : 0;
+}
+
+function resolveShardCcJobs(): number {
+  const envMax = parseLeadingPosInt(process.env['LITE_MAX_JOBS']);
+  if (envMax > 0) return envMax;
+  const vcpu = resolveHostVcpu();
+  const ramGiB = resolveHostRamGiB();
+  const tierCap = ramGiB > 0 && ramGiB <= 16 ? 4 : ramGiB >= 22 ? 12 : ramGiB > 16 ? 6 : 4;
+  return Math.max(1, Math.min(vcpu, tierCap));
+}
 
 function findOnPath(exeName: string): string {
   const envPath = process.env['PATH'] ?? '';
@@ -421,35 +453,67 @@ function classifyCcFamily(banner: string): CcFamily {
   return 'unknown';
 }
 
-function resolveCc(): CcInfo {
-  const cc = process.env['CC'] || 'cc';
+function extractCcVersion(banner: string): string {
+  for (const line of banner.split(/\r?\n/)) {
+    const tr = line.trim();
+    if (tr.length > 0) return tr;
+  }
+  return '';
+}
+
+function probeSingleCc(cc: string): CcInfo | null {
   const base = basename(cc).toLowerCase();
   const isCl = base === 'cl' || base === 'cl.exe';
   const res = spawnSync(cc, isCl ? [] : ['--version'], { encoding: 'utf8' });
   const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim();
   const family = classifyCcFamily(combined);
   if (res.error || (res.status !== 0 && family !== 'msvc')) {
+    return null;
+  }
+  const ccVersion = extractCcVersion(combined);
+  let hasLld = false;
+  let hasLlvmGold = false;
+  if (process.platform === 'linux' && (family === 'clang' || family === 'gcc')) {
+    hasLld = findOnPath('ld.lld') !== '' || findOnPath('lld') !== '';
+    if (family === 'clang') {
+      for (const gp of [
+        '/usr/lib/LLVMgold.so',
+        '/usr/lib64/LLVMgold.so',
+        '/usr/lib/x86_64-linux-gnu/LLVMgold.so',
+        '/usr/lib/aarch64-linux-gnu/LLVMgold.so',
+      ]) {
+        if (isFile(gp)) {
+          hasLlvmGold = true;
+          break;
+        }
+      }
+    }
+  }
+  return { cc, family, ccVersion, hasLld, hasLlvmGold };
+}
+
+function resolvePreferredCc(): string {
+  const envCc = (process.env['CC'] ?? '').trim();
+  if (envCc) return envCc;
+  const isWin = process.platform === 'win32';
+  if (findOnPath(isWin ? 'clang.exe' : 'clang') !== '' && probeSingleCc('clang') !== null) {
+    return 'clang';
+  }
+  if (findOnPath(isWin ? 'gcc.exe' : 'gcc') !== '' && probeSingleCc('gcc') !== null) {
+    return 'gcc';
+  }
+  return 'cc';
+}
+
+function resolveCc(): CcInfo {
+  const cc = resolvePreferredCc();
+  const probed = probeSingleCc(cc);
+  if (!probed) {
     throw new Error(
       `ignite: no working C compiler (${cc}) found; bootstrap/seeds/compiler.wasm is available for zero-CC WASM compilation`,
     );
   }
-  let hasLld = false;
-  let hasLlvmGold = false;
-  if (family === 'clang' && process.platform === 'linux') {
-    hasLld = findOnPath('ld.lld') !== '' || findOnPath('lld') !== '';
-    for (const gp of [
-      '/usr/lib/LLVMgold.so',
-      '/usr/lib64/LLVMgold.so',
-      '/usr/lib/x86_64-linux-gnu/LLVMgold.so',
-      '/usr/lib/aarch64-linux-gnu/LLVMgold.so',
-    ]) {
-      if (isFile(gp)) {
-        hasLlvmGold = true;
-        break;
-      }
-    }
-  }
-  return { cc, family, hasLld, hasLlvmGold };
+  return probed;
 }
 
 function readIgniteEnvFlags(): IgniteBuildFlags {
@@ -469,6 +533,70 @@ function readIgniteEnvFlags(): IgniteBuildFlags {
   return { sectionGc, lto };
 }
 
+function buildIgniteCompileObjFlags(ccInfo: CcInfo, ccOpt: string, flags: IgniteBuildFlags): string[] {
+  if (ccInfo.family === 'msvc') {
+    const mOpt = ccOpt === '-O0' ? '/Od' : ccOpt === '-O1' || ccOpt === '-Os' || ccOpt === '-Oz' ? '/O1' : '/O2';
+    const args: string[] = ['/nologo', '/std:c11', mOpt];
+    if (flags.sectionGc) args.push('/Gy', '/Gw');
+    if (flags.lto !== 'off') args.push('/GL');
+    return args;
+  }
+  const args: string[] = ['-std=c11'];
+  if (process.platform === 'linux') args.push('-D_DEFAULT_SOURCE');
+  args.push(ccOpt);
+  if (flags.sectionGc) args.push('-ffunction-sections', '-fdata-sections');
+  if (flags.lto === 'thin') {
+    args.push(ccInfo.family === 'gcc' ? '-flto=auto' : ccInfo.family === 'clang' ? '-flto=thin' : '-flto');
+  } else if (flags.lto === 'full') {
+    args.push('-flto');
+  }
+  return args;
+}
+
+function buildIgniteLinkObjsArgs(
+  ccInfo: CcInfo,
+  ccOpt: string,
+  flags: IgniteBuildFlags,
+  objPaths: readonly string[],
+  outBin: string,
+  extraFlags: readonly string[] = [],
+): string[] {
+  if (flags.lto !== 'off' && ccInfo.family === 'clang' && process.platform === 'linux' && !ccInfo.hasLld && !ccInfo.hasLlvmGold) {
+    throw new Error(
+      `ignite: --lto=${flags.lto} with Linux Clang requires 'lld' (ld.lld) or 'LLVMgold.so'; install lld or use --lto=off`,
+    );
+  }
+  if (ccInfo.family === 'msvc') {
+    const mOpt = ccOpt === '-O0' ? '/Od' : ccOpt === '-O1' || ccOpt === '-Os' || ccOpt === '-Oz' ? '/O1' : '/O2';
+    const args: string[] = ['/nologo', mOpt, `/Fe:${outBin}`, ...objPaths];
+    const linkArgs: string[] = [];
+    if (flags.sectionGc) linkArgs.push('/OPT:REF');
+    if (flags.lto !== 'off') linkArgs.push('/LTCG');
+    for (const ef of extraFlags) {
+      const t = ef.trim();
+      if (t && t !== '/link') linkArgs.push(t);
+    }
+    if (linkArgs.length > 0) args.push('/link', ...linkArgs);
+    return args;
+  }
+  const args: string[] = [ccOpt];
+  if (flags.lto === 'thin') {
+    args.push(ccInfo.family === 'gcc' ? '-flto=auto' : ccInfo.family === 'clang' ? '-flto=thin' : '-flto');
+  } else if (flags.lto === 'full') {
+    args.push('-flto');
+  }
+  if (process.platform === 'linux' && ccInfo.hasLld && (ccInfo.family === 'clang' || ccInfo.family === 'gcc')) {
+    args.push('-fuse-ld=lld');
+  }
+  args.push(...objPaths, '-o', outBin);
+  if (flags.sectionGc) {
+    if (process.platform === 'darwin') args.push('-Wl,-dead_strip');
+    else if (process.platform === 'linux') args.push('-Wl,--gc-sections');
+  }
+  args.push(...extraFlags);
+  return args;
+}
+
 function buildIgniteCcArgs(
   ccInfo: CcInfo,
   ccOpt: string,
@@ -483,17 +611,10 @@ function buildIgniteCcArgs(
     );
   }
   if (ccInfo.family === 'msvc') {
-    const mOpt = ccOpt === '-O0' ? '/Od' : ccOpt === '-O1' || ccOpt === '-Os' || ccOpt === '-Oz' ? '/O1' : '/O2';
-    const args: string[] = ['/nologo', '/std:c11', mOpt];
+    const args = buildIgniteCompileObjFlags(ccInfo, ccOpt, flags);
     const linkArgs: string[] = [];
-    if (flags.sectionGc) {
-      args.push('/Gy', '/Gw');
-      linkArgs.push('/OPT:REF');
-    }
-    if (flags.lto !== 'off') {
-      args.push('/GL');
-      linkArgs.push('/LTCG');
-    }
+    if (flags.sectionGc) linkArgs.push('/OPT:REF');
+    if (flags.lto !== 'off') linkArgs.push('/LTCG');
     args.push(`/Fe:${outBin}`, cPath);
     for (const ef of extraFlags) {
       const t = ef.trim();
@@ -502,14 +623,8 @@ function buildIgniteCcArgs(
     if (linkArgs.length > 0) args.push('/link', ...linkArgs);
     return args;
   }
-  const args: string[] = ['-std=c11', ccOpt];
-  if (flags.sectionGc) args.push('-ffunction-sections', '-fdata-sections');
-  if (flags.lto === 'thin') {
-    args.push(ccInfo.family === 'gcc' ? '-flto=auto' : ccInfo.family === 'clang' ? '-flto=thin' : '-flto');
-  } else if (flags.lto === 'full') {
-    args.push('-flto');
-  }
-  if (flags.lto !== 'off' && ccInfo.family === 'clang' && process.platform === 'linux' && ccInfo.hasLld) {
+  const args = buildIgniteCompileObjFlags(ccInfo, ccOpt, flags);
+  if (process.platform === 'linux' && ccInfo.hasLld && (ccInfo.family === 'clang' || ccInfo.family === 'gcc')) {
     args.push('-fuse-ld=lld');
   }
   args.push(cPath, '-o', outBin);
@@ -519,6 +634,226 @@ function buildIgniteCcArgs(
   }
   args.push(...extraFlags);
   return args;
+}
+
+function parseSeedVersionFromNote(note: string): number {
+  const m = /(?:^|[\s(-])v(\d+)\b/i.exec(note);
+  if (!m) return 0;
+  const ver = Number.parseInt(m[1]!, 10);
+  return Number.isFinite(ver) && ver >= 10 ? ver : 0;
+}
+
+function isShardedEmitCapable(rootDir: string, compilerPath: string): boolean {
+  const noSplit = (process.env['LITE_NO_SPLIT_C'] ?? '').trim().toLowerCase();
+  if (noSplit === '1' || noSplit === 'true' || noSplit === 'yes') return false;
+  const forceSplit = (process.env['LITE_SPLIT_C'] ?? '').trim().toLowerCase();
+  if (forceSplit === '1' || forceSplit === 'true' || forceSplit === 'yes') return true;
+  if (compilerPath) {
+    const compProv = join(dirname(compilerPath), 'provenance.json');
+    if (isFile(compProv)) {
+      try {
+        const parsed = JSON.parse(readFileSync(compProv, 'utf8')) as {
+          shardedC?: unknown;
+          splitCDir?: unknown;
+        };
+        if (parsed.shardedC === true || parsed.splitCDir === true) return true;
+      } catch {
+        // Ignore malformed provenance.
+      }
+    }
+  }
+  const seedPath = join(rootDir, 'bootstrap/seed.ts');
+  if (isFile(seedPath)) {
+    try {
+      const raw = readFileSync(seedPath, 'utf8');
+      if (/"(?:shardedC|splitCDir)"\s*:\s*true\b/.test(raw)) return true;
+      const verM = /"seedVersion"\s*:\s*(\d+)/.exec(raw);
+      if (verM && Number.parseInt(verM[1]!, 10) >= 44) return true;
+      const note = readSeedField(raw, 'note');
+      if (note && parseSeedVersionFromNote(note) >= 44) return true;
+    } catch {
+      // Ignore unreadable seed metadata.
+    }
+  }
+  return false;
+}
+
+function resolveObjCacheDir(rootDir: string): string {
+  const envDir = (process.env['LITE_OBJ_CACHE_DIR'] ?? '').trim();
+  return envDir || join(rootDir, 'dist/obj-cache');
+}
+
+function computeObjCacheKey(
+  shardCHash: string,
+  ccInfo: CcInfo,
+  hostTargetKey: string,
+  compileFlags: readonly string[],
+): string {
+  return sha256Bytes(
+    `lite-obj-cache-v1\n${ccInfo.cc}\n${ccInfo.ccVersion}\n${hostTargetKey}\n${compileFlags.join('\n')}\n${shardCHash}`,
+  );
+}
+
+function isValidCachedObj(objPath: string): boolean {
+  try {
+    const st = statSync(objPath);
+    if (!st.isFile() || st.size <= 0) return false;
+    const metaPath = `${objPath}.sha256`;
+    if (!isFile(metaPath)) return false;
+    const expected = readFileSync(metaPath, 'utf8').trim();
+    if (!/^[0-9a-f]{64}$/.test(expected)) return false;
+    return sha256File(objPath) === expected;
+  } catch {
+    return false;
+  }
+}
+
+function readEmittedShardPaths(cPath: string, splitCDir: string): string[] {
+  const manifestPath = `${cPath}.shards`;
+  if (isFile(manifestPath)) {
+    const out: string[] = [];
+    for (const line of readFileSync(manifestPath, 'utf8').split(/\r?\n/)) {
+      const tr = line.trim();
+      if (tr && isFile(tr)) out.push(tr);
+    }
+    if (out.length > 0) return out;
+  }
+  if (splitCDir && existsSync(splitCDir)) {
+    return readdirSync(splitCDir)
+      .filter((f) => f.endsWith('.c'))
+      .sort()
+      .map((f) => join(splitCDir, f))
+      .filter((p) => isFile(p));
+  }
+  return [];
+}
+
+function hasCocoaCoreGraphicsMarker(monolithicCPath: string, shardPaths: readonly string[], splitCDir: string): boolean {
+  if (process.platform !== 'darwin') return false;
+  const marker = 'LITE_LINK_FRAMEWORKS: Cocoa CoreGraphics';
+  if (shardPaths.length > 0) {
+    const rtCand = splitCDir ? join(splitCDir, 'lt_runtime.c') : '';
+    if (rtCand && isFile(rtCand) && readFileSync(rtCand, 'utf8').includes(marker)) {
+      return true;
+    }
+    for (const sp of shardPaths) {
+      if (basename(sp) === 'lt_runtime.c' && sp !== rtCand && isFile(sp) && readFileSync(sp, 'utf8').includes(marker)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return isFile(monolithicCPath) && readFileSync(monolithicCPath, 'utf8').includes(marker);
+}
+
+async function compileShardsWithObjCacheAsync(
+  rootDir: string,
+  shardCPaths: readonly string[],
+  outBin: string,
+  ccInfo: CcInfo,
+  ccOpt: string,
+  flags: IgniteBuildFlags,
+  hostTarget: string,
+  extraFlags: readonly string[],
+): Promise<void> {
+  if (shardCPaths.length === 0) {
+    throw new Error('ignite: no C shards to compile');
+  }
+  const objCacheDir = resolveObjCacheDir(rootDir);
+  mkdirSync(objCacheDir, { recursive: true });
+
+  const compileFlags = buildIgniteCompileObjFlags(ccInfo, ccOpt, flags);
+  const normArch = process.arch === 'x86_64' ? 'x64' : process.arch === 'aarch64' ? 'arm64' : process.arch;
+  const hostTargetKey = `${process.platform}-${normArch}:${hostTarget}`;
+  const allObjPaths: string[] = [];
+  const misses: { shardC: string; dstObj: string; tmpObj: string }[] = [];
+  const seenMissKeys = new Set<string>();
+  const stamp = `${process.pid}-${Date.now()}`;
+
+  for (let i = 0; i < shardCPaths.length; i += 1) {
+    const shardC = shardCPaths[i]!;
+    const shardCHash = sha256File(shardC);
+    if (!shardCHash) throw new Error(`ignite: cannot hash shard ${shardC}`);
+    const objKey = computeObjCacheKey(shardCHash, ccInfo, hostTargetKey, compileFlags);
+    const cachedObj = join(objCacheDir, `${objKey}.o`);
+    allObjPaths.push(cachedObj);
+    if (!isValidCachedObj(cachedObj) && !seenMissKeys.has(objKey)) {
+      seenMissKeys.add(objKey);
+      misses.push({
+        shardC,
+        dstObj: cachedObj,
+        tmpObj: join(objCacheDir, `.tmp-${objKey}-${stamp}-${i}.o`),
+      });
+    }
+  }
+
+  if (misses.length > 0) {
+    const workerCount = Math.max(1, Math.min(misses.length, resolveShardCcJobs()));
+    let nextIdx = 0;
+    let firstErr: Error | null = null;
+    const workers: Promise<void>[] = [];
+    for (let w = 0; w < workerCount; w += 1) {
+      workers.push(
+        (async () => {
+          while (firstErr === null) {
+            const idx = nextIdx;
+            nextIdx += 1;
+            if (idx >= misses.length) break;
+            const job = misses[idx]!;
+            const cArgs =
+              ccInfo.family === 'msvc'
+                ? [...compileFlags, '/c', `/Fo:${job.tmpObj}`, job.shardC]
+                : [...compileFlags, '-c', job.shardC, '-o', job.tmpObj];
+            const res = await runSpawnAsync(ccInfo.cc, cArgs, rootDir);
+            if (res.error || res.status !== 0) {
+              rmSync(job.tmpObj, { force: true });
+              const detail = res.error ? res.error.message : (res.stderr || res.stdout).trim();
+              if (firstErr === null) {
+                firstErr = new Error(`ignite: cc -c failed for ${job.shardC}: ${detail}`);
+              }
+              break;
+            }
+            const objSha = sha256File(job.tmpObj);
+            if (!objSha) {
+              rmSync(job.tmpObj, { force: true });
+              if (firstErr === null) {
+                firstErr = new Error(`ignite: missing compiled object ${job.tmpObj}`);
+              }
+              break;
+            }
+            const tmpMeta = `${job.tmpObj}.sha256`;
+            try {
+              writeFileSync(tmpMeta, `${objSha}\n`, 'utf8');
+              renameSync(job.tmpObj, job.dstObj);
+              renameSync(tmpMeta, `${job.dstObj}.sha256`);
+            } catch (err) {
+              rmSync(job.tmpObj, { force: true });
+              rmSync(tmpMeta, { force: true });
+              if (firstErr === null) {
+                firstErr = err instanceof Error ? err : new Error(String(err));
+              }
+              break;
+            }
+          }
+        })(),
+      );
+    }
+    await Promise.all(workers);
+    if (firstErr !== null) {
+      for (const m of misses) {
+        rmSync(m.tmpObj, { force: true });
+        rmSync(`${m.tmpObj}.sha256`, { force: true });
+      }
+      throw firstErr;
+    }
+  }
+
+  const linkArgs = buildIgniteLinkObjsArgs(ccInfo, ccOpt, flags, allObjPaths, outBin, extraFlags);
+  const linkRes = await runSpawnAsync(ccInfo.cc, linkArgs, rootDir);
+  if (linkRes.error || linkRes.status !== 0) {
+    const detail = linkRes.error ? linkRes.error.message : (linkRes.stderr || linkRes.stdout).trim();
+    throw new Error(`ignite: cc link failed: ${detail}`);
+  }
 }
 
 function ensureBootstrapCompiler(
@@ -544,6 +879,7 @@ function ensureBootstrapCompiler(
       const prov = JSON.parse(readFileSync(provPath, 'utf8')) as {
         compilerCSha256?: unknown;
         cc?: unknown;
+        ccVersion?: unknown;
         ccOpt?: unknown;
         sectionGc?: unknown;
         lto?: unknown;
@@ -552,6 +888,7 @@ function ensureBootstrapCompiler(
       if (
         prov.compilerCSha256 === seed.cArtifactSha256 &&
         prov.cc === ccInfo.cc &&
+        prov.ccVersion === ccInfo.ccVersion &&
         prov.ccOpt === '-O2' &&
         prov.sectionGc === flags.sectionGc &&
         prov.lto === flags.lto &&
@@ -597,6 +934,7 @@ function ensureBootstrapCompiler(
       {
         compilerCSha256: seed.cArtifactSha256,
         cc: ccInfo.cc,
+        ccVersion: ccInfo.ccVersion,
         ccOpt: '-O2',
         sectionGc: flags.sectionGc,
         lto: flags.lto,
@@ -622,7 +960,7 @@ function readValidToolCache(
   rootDir: string,
   name: string,
   seed: SeedInfo,
-  cc: string,
+  ccInfo: CcInfo,
   ccOpt: string,
   flags: IgniteBuildFlags,
 ): { path: string; sha256: string } | null {
@@ -636,6 +974,7 @@ function readValidToolCache(
       hostTarget?: unknown;
       tool?: unknown;
       cc?: unknown;
+      ccVersion?: unknown;
       ccOpt?: unknown;
       sectionGc?: unknown;
       lto?: unknown;
@@ -644,11 +983,16 @@ function readValidToolCache(
       dependencies?: unknown;
     };
     const expectedHostTarget = resolveHostLiteTarget();
+    const hostTargetOk =
+      expectedHostTarget === ''
+        ? prov.hostTarget === undefined || prov.hostTarget === ''
+        : prov.hostTarget === expectedHostTarget;
     if (
       prov.target !== 'c' ||
-      (expectedHostTarget !== '' && prov.hostTarget !== expectedHostTarget) ||
+      !hostTargetOk ||
       prov.tool !== name ||
-      prov.cc !== cc ||
+      prov.cc !== ccInfo.cc ||
+      prov.ccVersion !== ccInfo.ccVersion ||
       prov.ccOpt !== ccOpt ||
       prov.sectionGc !== flags.sectionGc ||
       prov.lto !== flags.lto ||
@@ -675,7 +1019,7 @@ function readValidToolCache(
   }
 }
 
-function igniteTool(
+async function igniteTool(
   rootDir: string,
   name: string,
   ccInfo: CcInfo,
@@ -683,7 +1027,7 @@ function igniteTool(
   flags: IgniteBuildFlags,
   force: boolean,
   allowSkipExternal: boolean,
-): ToolResult {
+): Promise<ToolResult> {
   if (EXTERNAL_ONLY_TOOLS.has(name)) {
     if (allowSkipExternal) {
       return { name, target: 'skipped', path: '', sha256: '', rebuilt: false };
@@ -698,19 +1042,14 @@ function igniteTool(
 
   const isDevIgnite = process.env.LITE_IGNITE_DEV === '1';
   const toolCcOpt = isDevIgnite ? '-O0' : '-O1';
-  // Seed litec fails #NoPanic under -Odev; keep -Os while cc -O0 cuts dev rebuilds to seconds.
-  const toolLiteOpt = '-Os';
-  // `cli` evaluates lite.lt manifests in-process via the bundled compiler; keeping it
-  // at -O1 avoids -O0 stack overflows and keeps dev CLI invocations fast.
   const ccOpt = isDevIgnite && name === 'cli' ? '-O1' : toolCcOpt;
   if (!force) {
-    const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, ccOpt, flags);
+    const cached = readValidToolCache(rootDir, name, seed, ccInfo, ccOpt, flags);
     if (cached) {
       return { name, target: 'c', path: cached.path, sha256: cached.sha256, rebuilt: false };
     }
-    // Dev mode may reuse a validated production (-O1) artifact when present.
     if (isDevIgnite && ccOpt !== '-O1') {
-      const prodCached = readValidToolCache(rootDir, name, seed, ccInfo.cc, '-O1', flags);
+      const prodCached = readValidToolCache(rootDir, name, seed, ccInfo, '-O1', flags);
       if (prodCached) {
         return { name, target: 'c', path: prodCached.path, sha256: prodCached.sha256, rebuilt: false };
       }
@@ -718,100 +1057,8 @@ function igniteTool(
   }
 
   const litecPath = ensureBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
-  const distDir = join(rootDir, 'dist/tools');
-  mkdirSync(distDir, { recursive: true });
-
-  const workDir = mkdtempSync(join(tmpdir(), 'lite-ignite-v2-'));
-  const releaseLock = acquireHeavyBuildLockSync(`igniter:${name}`);
-  try {
-    const cPath = join(workDir, `${name}.c`);
-    const depsTxt = join(workDir, 'deps.txt');
-    const hostTarget = resolveHostLiteTarget();
-    const compArgs = [
-      toolLiteOpt,
-      '--emit=c',
-      ...(hostTarget ? ['--target', hostTarget] : []),
-      '--root',
-      rootDir,
-      '--deps-out',
-      depsTxt,
-      srcPath,
-      '-o',
-      cPath,
-    ];
-    const compRes = spawnSync(
-      litecPath,
-      compArgs,
-      { cwd: rootDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-    );
-    if (compRes.error || compRes.status !== 0) {
-      const detail = compRes.error ? compRes.error.message : (compRes.stderr || compRes.stdout).trim();
-      throw new Error(`ignite: v2 C11 compile failed for ${name}: ${detail}`);
-    }
-
-    const cSource = readFileSync(cPath, 'utf8');
-    const tmpBin = join(distDir, `.${name}.${process.pid}.tmp`);
-    const extraFlags: string[] = [];
-    if (process.platform === 'darwin' && cSource.includes('LITE_LINK_FRAMEWORKS: Cocoa CoreGraphics')) {
-      extraFlags.push('-framework', 'Cocoa', '-framework', 'CoreGraphics');
-    }
-    const ccArgs = buildIgniteCcArgs(ccInfo, ccOpt, flags, cPath, tmpBin, extraFlags);
-    const ccRes = spawnSync(ccInfo.cc, ccArgs, { cwd: rootDir, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-    if (ccRes.error || ccRes.status !== 0) {
-      rmSync(tmpBin, { force: true });
-      const detail = ccRes.error ? ccRes.error.message : (ccRes.stderr || ccRes.stdout).trim();
-      throw new Error(`ignite: cc failed for ${name}: ${detail}`);
-    }
-
-    chmodSync(tmpBin, 0o755);
-    const artSha = sha256File(tmpBin);
-    if (!artSha) {
-      rmSync(tmpBin, { force: true });
-      throw new Error(`ignite: output binary missing for ${name}`);
-    }
-    const finalPath = join(distDir, name);
-    renameSync(tmpBin, finalPath);
-
-    const seen = new Set<string>();
-    const dependencies: { path: string; sha256: string }[] = [];
-    const addDep = (rawPath: string): void => {
-      const abs = isAbsolute(rawPath) ? rawPath : resolve(rootDir, rawPath);
-      const rel = toRelPosix(rootDir, abs);
-      if (!isValidRelPath(rel) || seen.has(rel)) return;
-      const hash = sha256File(abs);
-      if (!hash) return;
-      seen.add(rel);
-      dependencies.push({ path: rel, sha256: hash });
-    };
-    addDep(srcPath);
-    if (isFile(depsTxt)) {
-      for (const line of readFileSync(depsTxt, 'utf8').split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (trimmed) addDep(trimmed);
-      }
-    }
-
-    const prov = {
-      version: 2,
-      tool: name,
-      target: 'c',
-      ...(hostTarget ? { hostTarget } : {}),
-      optPreset: 'Os',
-      cc: ccInfo.cc,
-      ccOpt: ccOpt,
-      sectionGc: flags.sectionGc,
-      lto: flags.lto,
-      compilerArtifactSha256: seed.cArtifactSha256,
-      compilerSourceSha256: seed.sourceSha256,
-      artifactSha256: artSha,
-      dependencies,
-    };
-    writeFileSync(join(distDir, `${name}.provenance.json`), JSON.stringify(prov, null, 2) + '\n', 'utf8');
-    return { name, target: 'c', path: finalPath, sha256: artSha, rebuilt: true };
-  } finally {
-    releaseLock();
-    rmSync(workDir, { recursive: true, force: true });
-  }
+  mkdirSync(join(rootDir, 'dist/tools'), { recursive: true });
+  return igniteToolAsync(rootDir, name, ccInfo, seed, flags, force, allowSkipExternal, litecPath);
 }
 
 const CORE_TOOLS: readonly string[] = [
@@ -875,11 +1122,11 @@ async function igniteToolAsync(
   // at -O1 avoids -O0 stack overflows and keeps dev CLI invocations fast.
   const ccOpt = isDevIgnite && name === 'cli' ? '-O1' : toolCcOpt;
   if (!force) {
-    const cached = readValidToolCache(rootDir, name, seed, ccInfo.cc, ccOpt, flags);
+    const cached = readValidToolCache(rootDir, name, seed, ccInfo, ccOpt, flags);
     if (cached) return { name, target: 'c', path: cached.path, sha256: cached.sha256, rebuilt: false };
     // Dev mode may reuse a validated production (-O1) artifact when present.
     if (isDevIgnite && ccOpt !== '-O1') {
-      const prodCached = readValidToolCache(rootDir, name, seed, ccInfo.cc, '-O1', flags);
+      const prodCached = readValidToolCache(rootDir, name, seed, ccInfo, '-O1', flags);
       if (prodCached) {
         return { name, target: 'c', path: prodCached.path, sha256: prodCached.sha256, rebuilt: false };
       }
@@ -892,19 +1139,16 @@ async function igniteToolAsync(
   try {
     const cPath = join(workDir, `${name}.c`);
     const depsTxt = join(workDir, 'deps.txt');
+    const splitCDir = join(workDir, 'shards');
+    const useSplitC = isShardedEmitCapable(rootDir, litecPath);
     const hostTarget = resolveHostLiteTarget();
-    const compArgs = [
-      toolLiteOpt,
-      '--emit=c',
-      ...(hostTarget ? ['--target', hostTarget] : []),
-      '--root',
-      rootDir,
-      '--deps-out',
-      depsTxt,
-      srcPath,
-      '-o',
-      cPath,
-    ];
+    const compArgs: string[] = [toolLiteOpt, '--emit=c'];
+    if (useSplitC) {
+      mkdirSync(splitCDir, { recursive: true });
+      compArgs.push('--split-c-dir', splitCDir);
+    }
+    if (hostTarget) compArgs.push('--target', hostTarget);
+    compArgs.push('--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath);
     const compRes = await runSpawnAsync(
       litecPath,
       compArgs,
@@ -915,16 +1159,29 @@ async function igniteToolAsync(
       throw new Error(`ignite: v2 C11 compile failed for ${name}: ${detail}`);
     }
 
-    const cSource = readFileSync(cPath, 'utf8');
+    const shardPaths = useSplitC ? readEmittedShardPaths(cPath, splitCDir) : [];
     const extraFlags: string[] = [];
-    if (process.platform === 'darwin' && cSource.includes('LITE_LINK_FRAMEWORKS: Cocoa CoreGraphics')) {
+    if (hasCocoaCoreGraphicsMarker(cPath, shardPaths, splitCDir)) {
       extraFlags.push('-framework', 'Cocoa', '-framework', 'CoreGraphics');
     }
-    const ccArgs = buildIgniteCcArgs(ccInfo, ccOpt, flags, cPath, tmpBin, extraFlags);
-    const ccRes = await runSpawnAsync(ccInfo.cc, ccArgs, rootDir);
-    if (ccRes.error || ccRes.status !== 0) {
-      const detail = ccRes.error ? ccRes.error.message : (ccRes.stderr || ccRes.stdout).trim();
-      throw new Error(`ignite: cc failed for ${name}: ${detail}`);
+    if (shardPaths.length > 0) {
+      await compileShardsWithObjCacheAsync(
+        rootDir,
+        shardPaths,
+        tmpBin,
+        ccInfo,
+        ccOpt,
+        flags,
+        hostTarget,
+        extraFlags,
+      );
+    } else {
+      const ccArgs = buildIgniteCcArgs(ccInfo, ccOpt, flags, cPath, tmpBin, extraFlags);
+      const ccRes = await runSpawnAsync(ccInfo.cc, ccArgs, rootDir);
+      if (ccRes.error || ccRes.status !== 0) {
+        const detail = ccRes.error ? ccRes.error.message : (ccRes.stderr || ccRes.stdout).trim();
+        throw new Error(`ignite: cc failed for ${name}: ${detail}`);
+      }
     }
 
     chmodSync(tmpBin, 0o755);
@@ -958,9 +1215,10 @@ async function igniteToolAsync(
       version: 2,
       tool: name,
       target: 'c',
-      ...(hostTarget ? { hostTarget } : {}),
+      hostTarget,
       optPreset: 'Os',
       cc: ccInfo.cc,
+      ccVersion: ccInfo.ccVersion,
       ccOpt: ccOpt,
       sectionGc: flags.sectionGc,
       lto: flags.lto,
@@ -1029,7 +1287,7 @@ async function main(): Promise<void> {
   if (entryTool !== '') {
     const seed = readSeedInfo(rootDir);
     const ccInfo = resolveCc();
-    const built = igniteTool(rootDir, entryTool, ccInfo, seed, envFlags, false, false);
+    const built = await igniteTool(rootDir, entryTool, ccInfo, seed, envFlags, false, false);
     const res = spawnSync(built.path, rawArgs, {
       stdio: 'inherit',
       env: { ...process.env, LITE_NODE: process.execPath },
@@ -1067,7 +1325,9 @@ async function main(): Promise<void> {
   let verifyAfter = false;
   let profile: 'all' | 'core' = 'all';
   const envJobsRaw = process.env['LITE_IGNITE_JOBS']?.trim() ?? '';
-  const defaultJobs = totalmem() <= 24 * 1024 ** 3 ? 1 : Math.max(1, Math.min(availableParallelism(), 8));
+  const hostRamGiB = resolveHostRamGiB();
+  const hostVcpu = resolveHostVcpu();
+  const defaultJobs = hostRamGiB > 0 && hostRamGiB < 22 ? 1 : Math.max(1, Math.min(hostVcpu, 8));
   let jobs = /^[1-9]\d*$/.test(envJobsRaw)
     ? Number.parseInt(envJobsRaw, 10)
     : defaultJobs;
@@ -1174,7 +1434,7 @@ async function main(): Promise<void> {
   const buildFlags: IgniteBuildFlags = { sectionGc, lto };
 
   if (runName) {
-    const built = igniteTool(rootDir, runName, ccInfo, seed, buildFlags, force, false);
+    const built = await igniteTool(rootDir, runName, ccInfo, seed, buildFlags, force, false);
     const res = spawnSync(built.path, runArgs, {
       stdio: 'inherit',
       env: { ...process.env, LITE_NODE: process.execPath },
@@ -1183,7 +1443,7 @@ async function main(): Promise<void> {
   }
 
   if (ensureName) {
-    const built = igniteTool(rootDir, ensureName, ccInfo, seed, buildFlags, force, false);
+    const built = await igniteTool(rootDir, ensureName, ccInfo, seed, buildFlags, force, false);
     process.stdout.write(built.path + '\n');
     process.exit(0);
   }

@@ -75,6 +75,9 @@ fi
 CC_OPT="${LITE_SELF_HOST_C_OPT:--O1}"
 LITE_OPT="${LITE_SELF_HOST_LITE_OPT:--Oz}"
 CFLAGS="-std=c11 -Wall -Wextra -Werror $CC_OPT"
+if [ "$(uname -s)" = "Linux" ]; then
+    CFLAGS="-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror $CC_OPT"
+fi
 
 echo "self-host-c: compiling tracked bootstrap/seeds/compiler.c (Gen 0)..."
 "$CC_BIN" $CFLAGS "$SEED_C" -o "$OUT_DIR/lite-gen0"
