@@ -21,6 +21,7 @@ import {
 import { availableParallelism, tmpdir, totalmem } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+/* Aligned from legacy /tmp/lite-heavy-build.lock to /tmp/coord-heavy-build.lock (PA-CSH-3-9). */
 const HEAVY_BUILD_LOCK_DIR =
   (process.env['COORD_ENV_HEAVY_BUILD_LOCK_PATH'] ?? '').trim() || '/tmp/coord-heavy-build.lock';
 const HEAVY_BUILD_LOCK_PID_FILE = join(HEAVY_BUILD_LOCK_DIR, 'pid');
