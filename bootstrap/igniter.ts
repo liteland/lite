@@ -18,7 +18,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { availableParallelism, tmpdir, totalmem } from 'node:os';
+import { availableParallelism, constants as osConstants, tmpdir, totalmem } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /* Aligned from legacy /tmp/lite-heavy-build.lock to /tmp/coord-heavy-build.lock (PA-CSH-3-9). */
@@ -1233,6 +1233,7 @@ async function ensureSeedBootstrapCompiler(
   seed: SeedInfo,
   flags: IgniteBuildFlags,
   force: boolean,
+  lockAlreadyHeld = false,
 ): Promise<string> {
   const bootDir = join(rootDir, 'dist/bootstrap');
   mkdirSync(bootDir, { recursive: true });
@@ -1305,7 +1306,7 @@ async function ensureSeedBootstrapCompiler(
 
   const shardPaths = seed.cShards.map((s) => join(rootDir, 'bootstrap/seeds', s.path));
   const tmpBin = join(bootDir, `.litec.${process.pid}.tmp`);
-  const releaseLock = await acquireHeavyBuildLockAsync('igniter:bootstrap-litec');
+  const releaseLock = lockAlreadyHeld ? () => {} : await acquireHeavyBuildLockAsync('igniter:bootstrap-litec');
   try {
     await compileShardsWithObjCacheAsync(
       rootDir,
@@ -1674,7 +1675,7 @@ async function igniteToolAsync(
     let emitted = await tryEmit(boot.path, initialSplit);
     if ((emitted.res.error || emitted.res.status !== 0) && boot.escalated) {
       process.stderr.write(`ignite: escalated bootstrap failed for ${name}; falling back to tracked seed compiler.c\n`);
-      const seedLitec = await ensureSeedBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
+      const seedLitec = await ensureSeedBootstrapCompiler(rootDir, ccInfo, seed, flags, false, true);
       const seedSplit = !noSplit && isShardedEmitCapable(rootDir, seedLitec);
       emitted = await tryEmit(seedLitec, seedSplit);
     }
@@ -1832,6 +1833,11 @@ async function main(): Promise<void> {
     if (res.error) {
       process.stderr.write(`ignite: ${res.error.message}\n`);
       process.exit(1);
+    }
+    if (res.status === null && res.signal) {
+      const sigNum = osConstants.signals[res.signal];
+      process.stderr.write(`lite: ${entryTool} terminated by signal ${res.signal}\n`);
+      process.exit(128 + (typeof sigNum === 'number' ? sigNum : 0));
     }
     process.exit(res.status ?? 1);
   }
