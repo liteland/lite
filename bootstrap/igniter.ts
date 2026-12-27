@@ -98,13 +98,25 @@ function tryAcquireHeavyLockOnce(): boolean {
         const ownerPid = raw ? Number.parseInt(raw, 10) : 0;
         if (ownerPid > 0 && !isPidAlive(ownerPid)) {
           process.stderr.write(`[heavy-lock] breaking stale lock held by dead pid ${ownerPid}\n`);
-          rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
+          const stalePath = `${HEAVY_BUILD_LOCK_DIR}.stale.${process.pid}.${Date.now()}`;
+          try {
+            renameSync(HEAVY_BUILD_LOCK_DIR, stalePath);
+          } catch (renameErr) {
+            if ((renameErr as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw renameErr;
+          }
+          rmSync(stalePath, { recursive: true, force: true });
         }
       } else if (existsSync(HEAVY_BUILD_LOCK_DIR)) {
         const st = statSync(HEAVY_BUILD_LOCK_DIR);
         if (Date.now() - st.mtimeMs > 2000) {
           process.stderr.write('[heavy-lock] breaking stale lock without pid file\n');
-          rmSync(HEAVY_BUILD_LOCK_DIR, { recursive: true, force: true });
+          const stalePath = `${HEAVY_BUILD_LOCK_DIR}.stale.${process.pid}.${Date.now()}`;
+          try {
+            renameSync(HEAVY_BUILD_LOCK_DIR, stalePath);
+          } catch (renameErr) {
+            if ((renameErr as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw renameErr;
+          }
+          rmSync(stalePath, { recursive: true, force: true });
         }
       }
     } catch {
