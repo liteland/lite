@@ -1416,7 +1416,7 @@ async function igniteTool(
 
 const CORE_TOOLS: readonly string[] = [
   'cli', 'bootstrap', 'ignite', 'build', 'run', 'check', 'test',
-  'test-runner', 'fmt', 'verify', 'xray', 'compile', 'lsp', 'cache',
+  'test-runner', 'fmt', 'verify', 'xray', 'compile', 'compile-lvm', 'lsp', 'debug', 'cache',
 ];
 
 type SpawnResult = Readonly<{ status: number | null; stdout: string; stderr: string; error?: Error }>;
