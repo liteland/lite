@@ -269,6 +269,236 @@ function sha256File(filePath: string): string | null {
   }
 }
 
+type StatHashEntry = { mtimeNs?: string | number; mtimeMs?: number; size: number; ino?: number; sha256: string };
+let statHashIndexLoadedRoot = '';
+let statHashIndexDirty = false;
+let statHashIndexEntries: Record<string, StatHashEntry> = {};
+
+function forceFullHash(): boolean {
+  const v = (process.env['LITE_VERIFY_FULL_HASH'] ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes';
+}
+
+function statHashIndexPath(rootDir: string): string {
+  return join(rootDir, 'dist/.stat-hash-index.json');
+}
+
+function loadStatHashIndex(rootDir: string): void {
+  if (statHashIndexLoadedRoot === rootDir) return;
+  statHashIndexLoadedRoot = rootDir;
+  statHashIndexDirty = false;
+  statHashIndexEntries = {};
+  const idxPath = statHashIndexPath(rootDir);
+  if (!isFile(idxPath)) return;
+  try {
+    const parsed = JSON.parse(readFileSync(idxPath, 'utf8')) as { entries?: Record<string, StatHashEntry> };
+    if (parsed && typeof parsed.entries === 'object' && parsed.entries !== null) {
+      statHashIndexEntries = parsed.entries;
+    }
+  } catch {
+    statHashIndexEntries = {};
+  }
+}
+
+function flushStatHashIndex(rootDir: string): void {
+  if (!statHashIndexDirty || statHashIndexLoadedRoot !== rootDir) return;
+  const idxPath = statHashIndexPath(rootDir);
+  const tmpPath = `${idxPath}.tmp.${process.pid}`;
+  try {
+    mkdirSync(dirname(idxPath), { recursive: true });
+    writeFileSync(tmpPath, JSON.stringify({ version: 1, entries: statHashIndexEntries }, null, 2) + '\n', 'utf8');
+    renameSync(tmpPath, idxPath);
+    statHashIndexDirty = false;
+  } catch {
+    rmSync(tmpPath, { force: true });
+  }
+}
+
+function sha256FileIndexed(rootDir: string, filePath: string): string | null {
+  try {
+    const st = statSync(filePath, { bigint: true });
+    if (!st.isFile()) return null;
+    const stSize = Number(st.size);
+    const stIno = Number(st.ino);
+    const stMtimeNs = st.mtimeNs.toString();
+    const stMtimeMs = Number(st.mtimeNs / 1000000n);
+    loadStatHashIndex(rootDir);
+    const key = resolve(filePath);
+    if (!forceFullHash()) {
+      const cached = statHashIndexEntries[key];
+      if (cached && cached.size === stSize && /^[0-9a-f]{64}$/.test(cached.sha256)) {
+        const inoOk = cached.ino === undefined || cached.ino === stIno;
+        const mtimeOk =
+          cached.mtimeNs !== undefined
+            ? String(cached.mtimeNs) === stMtimeNs
+            : cached.mtimeMs !== undefined && Math.trunc(cached.mtimeMs) === stMtimeMs;
+        if (inoOk && mtimeOk) {
+          return cached.sha256;
+        }
+      }
+    }
+    const digest = sha256Bytes(readFileSync(filePath));
+    statHashIndexEntries[key] = {
+      mtimeNs: stMtimeNs,
+      mtimeMs: stMtimeMs,
+      size: stSize,
+      ino: stIno,
+      sha256: digest,
+    };
+    statHashIndexDirty = true;
+    return digest;
+  } catch {
+    return null;
+  }
+}
+
+/** Pure-FS shared cache dir: `LITE_CACHE_DIR` or `<git-common-dir>/.lite-cache` (inspects ONLY `rootDir/.git`). */
+function resolveSharedCacheDir(rootDir: string): string {
+  const envCache = (process.env['LITE_CACHE_DIR'] ?? '').trim();
+  if (envCache) return resolve(rootDir, envCache);
+  const dotGit = join(rootDir, '.git');
+  try {
+    const st = statSync(dotGit);
+    if (st.isDirectory()) {
+      return join(dotGit, '.lite-cache');
+    }
+    if (st.isFile()) {
+      const raw = readFileSync(dotGit, 'utf8');
+      let gitDirRaw = '';
+      for (const line of raw.split(/\r?\n/)) {
+        const tr = line.trim();
+        if (tr.startsWith('gitdir:')) {
+          gitDirRaw = tr.slice(7).trim();
+          break;
+        }
+      }
+      if (gitDirRaw) {
+        const gitDir = isAbsolute(gitDirRaw) ? gitDirRaw : resolve(rootDir, gitDirRaw);
+        const commonFile = join(gitDir, 'commondir');
+        let commonDir = gitDir;
+        if (isFile(commonFile)) {
+          const cRaw = readFileSync(commonFile, 'utf8').trim();
+          if (cRaw) {
+            commonDir = isAbsolute(cRaw) ? cRaw : resolve(gitDir, cRaw);
+          }
+        }
+        return join(commonDir, '.lite-cache');
+      }
+    }
+  } catch {
+    // Non-git root; fall back to worktree-local .lite-cache without walking upward.
+  }
+  return join(rootDir, '.lite-cache');
+}
+
+function writeFileAtomic(dstPath: string, data: string | Buffer): void {
+  mkdirSync(dirname(dstPath), { recursive: true });
+  const tmpPath = `${dstPath}.tmp.${process.pid}`;
+  try {
+    writeFileSync(tmpPath, data);
+    renameSync(tmpPath, dstPath);
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    throw err;
+  }
+}
+
+function copyFileAtomicWithSidecar(srcPath: string, dstPath: string, mode?: number): string {
+  mkdirSync(dirname(dstPath), { recursive: true });
+  const tmpPath = `${dstPath}.tmp.${process.pid}`;
+  const tmpMeta = `${tmpPath}.sha256`;
+  try {
+    copyFileSync(srcPath, tmpPath);
+    if (mode !== undefined && process.platform !== 'win32') chmodSync(tmpPath, mode);
+    const sha = sha256File(tmpPath);
+    if (!sha) throw new Error(`ignite: cannot hash staged file ${tmpPath}`);
+    writeFileSync(tmpMeta, `${sha}\n`, 'utf8');
+    renameSync(tmpPath, dstPath);
+    renameSync(tmpMeta, `${dstPath}.sha256`);
+    return sha;
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    rmSync(tmpMeta, { force: true });
+    throw err;
+  }
+}
+
+function verifySidecarSha256(filePath: string): string | null {
+  try {
+    const metaPath = `${filePath}.sha256`;
+    if (!isFile(filePath) || !isFile(metaPath)) return null;
+    const expected = readFileSync(metaPath, 'utf8').trim();
+    if (!/^[0-9a-f]{64}$/.test(expected)) return null;
+    return sha256File(filePath) === expected ? expected : null;
+  } catch {
+    return null;
+  }
+}
+
+function isStrictSeedBootstrap(): boolean {
+  const v = (process.env['LITE_STRICT_SEED_BOOTSTRAP'] ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes';
+}
+
+function computeCcSig(ccInfo: CcInfo, hostTarget: string): string {
+  return sha256Bytes(`${ccInfo.cc}\n${ccInfo.ccVersion}\n${hostTarget}`).slice(0, 16);
+}
+
+function readCompilerProvenance(compilerPath: string): { shardedC?: unknown; splitCDir?: unknown; seedVersion?: unknown } | null {
+  if (!compilerPath) return null;
+  const dir = dirname(compilerPath);
+  for (const name of ['provenance.json', 'litec.provenance.json']) {
+    const p = join(dir, name);
+    if (!isFile(p)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as {
+        shardedC?: unknown;
+        splitCDir?: unknown;
+        seedVersion?: unknown;
+      };
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      // Try next provenance filename.
+    }
+  }
+  return null;
+}
+
+function resolveEscalatedBootstrap(
+  rootDir: string,
+  ccInfo: CcInfo,
+  hostTarget: string,
+): { path: string; sha256: string; sharded: boolean } | null {
+  if (isStrictSeedBootstrap()) return null;
+  const sharedDir = resolveSharedCacheDir(rootDir);
+  const ccSig = computeCcSig(ccInfo, hostTarget);
+  const pointerPath = join(sharedDir, 'bootstrap', `latest-sharded-${ccSig}.json`);
+  if (!isFile(pointerPath)) return null;
+  try {
+    const ptr = JSON.parse(readFileSync(pointerPath, 'utf8')) as {
+      path?: unknown;
+      sha256?: unknown;
+      shardedC?: unknown;
+      splitCDir?: unknown;
+    };
+    const sharded = ptr.shardedC === true || ptr.splitCDir === true;
+    if (
+      typeof ptr.path !== 'string' ||
+      !ptr.path ||
+      typeof ptr.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(ptr.sha256) ||
+      !sharded
+    ) {
+      return null;
+    }
+    const verified = verifySidecarSha256(ptr.path);
+    if (verified !== ptr.sha256) return null;
+    return { path: ptr.path, sha256: verified, sharded: true };
+  } catch {
+    return null;
+  }
+}
+
 function isFile(filePath: string): boolean {
   try {
     return statSync(filePath).isFile();
@@ -657,18 +887,8 @@ function isShardedEmitCapable(rootDir: string, compilerPath: string): boolean {
   const forceSplit = (process.env['LITE_SPLIT_C'] ?? '').trim().toLowerCase();
   if (forceSplit === '1' || forceSplit === 'true' || forceSplit === 'yes') return true;
   if (compilerPath) {
-    const compProv = join(dirname(compilerPath), 'provenance.json');
-    if (isFile(compProv)) {
-      try {
-        const parsed = JSON.parse(readFileSync(compProv, 'utf8')) as {
-          shardedC?: unknown;
-          splitCDir?: unknown;
-        };
-        if (parsed.shardedC === true || parsed.splitCDir === true) return true;
-      } catch {
-        // Ignore malformed provenance.
-      }
-    }
+    const parsed = readCompilerProvenance(compilerPath);
+    if (parsed && (parsed.shardedC === true || parsed.splitCDir === true)) return true;
   }
   const seedPath = join(rootDir, 'bootstrap/seed.ts');
   if (isFile(seedPath)) {
@@ -688,7 +908,7 @@ function isShardedEmitCapable(rootDir: string, compilerPath: string): boolean {
 
 function resolveObjCacheDir(rootDir: string): string {
   const envDir = (process.env['LITE_OBJ_CACHE_DIR'] ?? '').trim();
-  return envDir || join(rootDir, 'dist/obj-cache');
+  return envDir || join(resolveSharedCacheDir(rootDir), 'obj-cache');
 }
 
 function computeObjCacheKey(
@@ -864,7 +1084,13 @@ async function compileShardsWithObjCacheAsync(
   }
 }
 
-function ensureBootstrapCompiler(
+type BootstrapCompiler = Readonly<{
+  path: string;
+  escalated: boolean;
+  sharded: boolean;
+}>;
+
+function ensureSeedBootstrapCompiler(
   rootDir: string,
   ccInfo: CcInfo,
   seed: SeedInfo,
@@ -873,18 +1099,29 @@ function ensureBootstrapCompiler(
 ): string {
   const bootDir = join(rootDir, 'dist/bootstrap');
   mkdirSync(bootDir, { recursive: true });
+  const sharedBootRoot = join(resolveSharedCacheDir(rootDir), 'bootstrap');
+  const hostTarget = resolveHostLiteTarget();
 
   const trackedWasm = join(rootDir, 'bootstrap/seeds/compiler.wasm');
   const distWasm = join(bootDir, 'compiler.wasm');
-  if (isFile(trackedWasm) && (force || sha256File(distWasm) !== seed.wasmArtifactSha256)) {
-    copyFileSync(trackedWasm, distWasm);
+  if (isFile(trackedWasm) && (force || sha256FileIndexed(rootDir, distWasm) !== seed.wasmArtifactSha256)) {
+    copyFileAtomicWithSidecar(trackedWasm, distWasm);
   }
 
   const litecPath = join(bootDir, 'litec');
   const provPath = join(bootDir, 'litec.provenance.json');
-  if (!force && isFile(litecPath) && isFile(provPath)) {
+  const bootKey = sha256Bytes(
+    `${seed.cArtifactSha256}\n${ccInfo.cc}\n${ccInfo.ccVersion}\n-O2\n${flags.sectionGc ? 'gc1' : 'gc0'}\n${flags.lto}\n${hostTarget}`,
+  ).slice(0, 32);
+  const sharedBootDir = join(sharedBootRoot, bootKey);
+  const sharedLitec = join(sharedBootDir, 'litec');
+  const sharedProv = join(sharedBootDir, 'litec.provenance.json');
+
+  const isProvMatch = (pPath: string, bPath: string, requireSidecar: boolean): string | null => {
+    if (!isFile(pPath) || !isFile(bPath)) return null;
     try {
-      const prov = JSON.parse(readFileSync(provPath, 'utf8')) as {
+      const provText = readFileSync(pPath, 'utf8');
+      const prov = JSON.parse(provText) as {
         compilerCSha256?: unknown;
         cc?: unknown;
         ccVersion?: unknown;
@@ -894,19 +1131,35 @@ function ensureBootstrapCompiler(
         artifactSha256?: unknown;
       };
       if (
-        prov.compilerCSha256 === seed.cArtifactSha256 &&
-        prov.cc === ccInfo.cc &&
-        prov.ccVersion === ccInfo.ccVersion &&
-        prov.ccOpt === '-O2' &&
-        prov.sectionGc === flags.sectionGc &&
-        prov.lto === flags.lto &&
-        typeof prov.artifactSha256 === 'string' &&
-        sha256File(litecPath) === prov.artifactSha256
+        prov.compilerCSha256 !== seed.cArtifactSha256 ||
+        prov.cc !== ccInfo.cc ||
+        prov.ccVersion !== ccInfo.ccVersion ||
+        prov.ccOpt !== '-O2' ||
+        prov.sectionGc !== flags.sectionGc ||
+        prov.lto !== flags.lto ||
+        typeof prov.artifactSha256 !== 'string'
       ) {
-        return litecPath;
+        return null;
       }
+      const ok = requireSidecar
+        ? verifySidecarSha256(bPath) === prov.artifactSha256
+        : sha256FileIndexed(rootDir, bPath) === prov.artifactSha256;
+      return ok ? provText : null;
     } catch {
-      // Rebuild stale or corrupt provenance.
+      return null;
+    }
+  };
+
+  if (!force && isProvMatch(provPath, litecPath, false) !== null) {
+    return litecPath;
+  }
+
+  if (!force) {
+    const sharedProvText = isProvMatch(sharedProv, sharedLitec, true);
+    if (sharedProvText !== null) {
+      copyFileAtomicWithSidecar(sharedLitec, litecPath, 0o755);
+      writeFileAtomic(provPath, sharedProvText);
+      return litecPath;
     }
   }
 
@@ -937,8 +1190,7 @@ function ensureBootstrapCompiler(
     throw new Error('ignite: built litec binary disappeared');
   }
   renameSync(tmpBin, litecPath);
-  writeFileSync(
-    provPath,
+  const provText =
     JSON.stringify(
       {
         compilerCSha256: seed.cArtifactSha256,
@@ -951,10 +1203,41 @@ function ensureBootstrapCompiler(
       },
       null,
       2,
-    ) + '\n',
-    'utf8',
-  );
+    ) + '\n';
+  writeFileAtomic(provPath, provText);
+  try {
+    copyFileAtomicWithSidecar(litecPath, sharedLitec, 0o755);
+    writeFileAtomic(sharedProv, provText);
+  } catch {
+    // Non-fatal shared cache publish error.
+  }
   return litecPath;
+}
+
+function ensureBootstrapCompiler(
+  rootDir: string,
+  ccInfo: CcInfo,
+  seed: SeedInfo,
+  flags: IgniteBuildFlags,
+  force: boolean,
+): BootstrapCompiler {
+  const bootDir = join(rootDir, 'dist/bootstrap');
+  mkdirSync(bootDir, { recursive: true });
+  const trackedWasm = join(rootDir, 'bootstrap/seeds/compiler.wasm');
+  const distWasm = join(bootDir, 'compiler.wasm');
+  if (isFile(trackedWasm) && (force || sha256FileIndexed(rootDir, distWasm) !== seed.wasmArtifactSha256)) {
+    copyFileAtomicWithSidecar(trackedWasm, distWasm);
+  }
+
+  if (!force) {
+    const hostTarget = resolveHostLiteTarget();
+    const escalated = resolveEscalatedBootstrap(rootDir, ccInfo, hostTarget);
+    if (escalated) {
+      return { path: escalated.path, escalated: true, sharded: escalated.sharded };
+    }
+  }
+  const seedLitec = ensureSeedBootstrapCompiler(rootDir, ccInfo, seed, flags, force);
+  return { path: seedLitec, escalated: false, sharded: false };
 }
 
 function resolveHostLiteTarget(): string {
@@ -965,20 +1248,21 @@ function resolveHostLiteTarget(): string {
   return '';
 }
 
-function readValidToolCache(
+function validateToolCachePaths(
   rootDir: string,
   name: string,
+  toolPath: string,
+  provPath: string,
   seed: SeedInfo,
   ccInfo: CcInfo,
   ccOpt: string,
   flags: IgniteBuildFlags,
-): { path: string; sha256: string } | null {
-  const distDir = join(rootDir, 'dist/tools');
-  const toolPath = join(distDir, name);
-  const provPath = join(distDir, `${name}.provenance.json`);
+  requireSidecar: boolean,
+): { path: string; sha256: string; provText: string } | null {
   if (!isFile(toolPath) || !isFile(provPath)) return null;
   try {
-    const prov = JSON.parse(readFileSync(provPath, 'utf8')) as {
+    const provText = readFileSync(provPath, 'utf8');
+    const prov = JSON.parse(provText) as {
       target?: unknown;
       hostTarget?: unknown;
       tool?: unknown;
@@ -1012,7 +1296,10 @@ function readValidToolCache(
     ) {
       return null;
     }
-    if (sha256File(toolPath) !== prov.artifactSha256) return null;
+    const artOk = requireSidecar
+      ? verifySidecarSha256(toolPath) === prov.artifactSha256
+      : sha256FileIndexed(rootDir, toolPath) === prov.artifactSha256;
+    if (!artOk) return null;
     const expectedEntry = `tools/src/${name}.lts`;
     for (let i = 0; i < prov.dependencies.length; i += 1) {
       const dep = prov.dependencies[i] as { path?: unknown; sha256?: unknown };
@@ -1020,12 +1307,69 @@ function readValidToolCache(
         return null;
       }
       if (i === 0 && dep.path !== expectedEntry) return null;
-      if (sha256File(join(rootDir, dep.path)) !== dep.sha256) return null;
+      if (sha256FileIndexed(rootDir, join(rootDir, dep.path)) !== dep.sha256) return null;
     }
-    return { path: toolPath, sha256: prov.artifactSha256 };
+    return { path: toolPath, sha256: prov.artifactSha256, provText };
   } catch {
     return null;
   }
+}
+
+function sharedToolCacheConfigDir(rootDir: string, name: string, seed: SeedInfo, ccInfo: CcInfo, ccOpt: string, flags: IgniteBuildFlags): string {
+  const srcSha = sha256FileIndexed(rootDir, join(rootDir, 'tools/src', `${name}.lts`)) ?? '';
+  const hostTarget = resolveHostLiteTarget();
+  const key = sha256Bytes(
+    `${name}\n${hostTarget}\n${ccInfo.cc}\n${ccInfo.ccVersion}\n${ccOpt}\n${flags.sectionGc ? 'gc1' : 'gc0'}\n${flags.lto}\n${seed.cArtifactSha256}\n${srcSha}`,
+  ).slice(0, 32);
+  return join(resolveSharedCacheDir(rootDir), 'tools', name, key);
+}
+
+function readValidToolCache(
+  rootDir: string,
+  name: string,
+  seed: SeedInfo,
+  ccInfo: CcInfo,
+  ccOpt: string,
+  flags: IgniteBuildFlags,
+): { path: string; sha256: string } | null {
+  const distDir = join(rootDir, 'dist/tools');
+  const toolPath = join(distDir, name);
+  const provPath = join(distDir, `${name}.provenance.json`);
+  const localHit = validateToolCachePaths(rootDir, name, toolPath, provPath, seed, ccInfo, ccOpt, flags, false);
+  if (localHit) return { path: localHit.path, sha256: localHit.sha256 };
+  const cfgDir = sharedToolCacheConfigDir(rootDir, name, seed, ccInfo, ccOpt, flags);
+  if (!existsSync(cfgDir)) return null;
+  const candidates: string[] = [];
+  try {
+    for (const ent of readdirSync(cfgDir)) {
+      if (/^[0-9a-f]{64}$/.test(ent)) {
+        candidates.push(join(cfgDir, ent));
+      }
+    }
+  } catch {
+    return null;
+  }
+  for (const sDir of candidates) {
+    const sTool = join(sDir, name);
+    const sProv = join(sDir, `${name}.provenance.json`);
+    const sharedHit = validateToolCachePaths(rootDir, name, sTool, sProv, seed, ccInfo, ccOpt, flags, true);
+    if (!sharedHit) continue;
+    try {
+      const copiedSha = copyFileAtomicWithSidecar(sTool, toolPath, 0o755);
+      if (copiedSha !== sharedHit.sha256) {
+        rmSync(toolPath, { force: true });
+        rmSync(`${toolPath}.sha256`, { force: true });
+        continue;
+      }
+      writeFileAtomic(provPath, sharedHit.provText);
+      return { path: toolPath, sha256: copiedSha };
+    } catch {
+      rmSync(toolPath, { force: true });
+      rmSync(`${toolPath}.sha256`, { force: true });
+      continue;
+    }
+  }
+  return null;
 }
 
 async function igniteTool(
@@ -1065,9 +1409,9 @@ async function igniteTool(
     }
   }
 
-  const litecPath = ensureBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
+  const boot = ensureBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
   mkdirSync(join(rootDir, 'dist/tools'), { recursive: true });
-  return igniteToolAsync(rootDir, name, ccInfo, seed, flags, force, allowSkipExternal, litecPath);
+  return igniteToolAsync(rootDir, name, ccInfo, seed, flags, force, allowSkipExternal, boot);
 }
 
 const CORE_TOOLS: readonly string[] = [
@@ -1110,7 +1454,7 @@ async function igniteToolAsync(
   flags: IgniteBuildFlags,
   force: boolean,
   allowSkipExternal: boolean,
-  litecPath: string,
+  boot: BootstrapCompiler,
 ): Promise<ToolResult> {
   if (EXTERNAL_ONLY_TOOLS.has(name)) {
     if (allowSkipExternal) {
@@ -1149,20 +1493,44 @@ async function igniteToolAsync(
     const cPath = join(workDir, `${name}.c`);
     const depsTxt = join(workDir, 'deps.txt');
     const splitCDir = join(workDir, 'shards');
-    const useSplitC = isShardedEmitCapable(rootDir, litecPath);
+    const noSplitRaw = (process.env['LITE_NO_SPLIT_C'] ?? '').trim().toLowerCase();
+    const noSplit = noSplitRaw === '1' || noSplitRaw === 'true' || noSplitRaw === 'yes';
     const hostTarget = resolveHostLiteTarget();
-    const compArgs: string[] = [toolLiteOpt, '--emit=c'];
-    if (useSplitC) {
-      mkdirSync(splitCDir, { recursive: true });
-      compArgs.push('--split-c-dir', splitCDir);
+
+    const tryEmit = async (compilerPath: string, allowSplit: boolean): Promise<{ res: SpawnResult; usedSplit: boolean }> => {
+      rmSync(splitCDir, { recursive: true, force: true });
+      rmSync(cPath, { force: true });
+      rmSync(`${cPath}.shards`, { force: true });
+      rmSync(depsTxt, { force: true });
+      const compArgs: string[] = [toolLiteOpt, '--emit=c'];
+      if (allowSplit) {
+        mkdirSync(splitCDir, { recursive: true });
+        compArgs.push('-C', 'nativeC.splitC=32', '--split-c-dir', splitCDir);
+      }
+      if (hostTarget) compArgs.push('--target', hostTarget);
+      compArgs.push('--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath);
+      let res = await runSpawnAsync(compilerPath, compArgs, rootDir);
+      if (allowSplit && (res.error || res.status !== 0)) {
+        rmSync(splitCDir, { recursive: true, force: true });
+        mkdirSync(splitCDir, { recursive: true });
+        const fallbackArgs: string[] = [toolLiteOpt, '--emit=c', '--split-c-dir', splitCDir];
+        if (hostTarget) fallbackArgs.push('--target', hostTarget);
+        fallbackArgs.push('--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath);
+        res = await runSpawnAsync(compilerPath, fallbackArgs, rootDir);
+      }
+      return { res, usedSplit: allowSplit };
+    };
+
+    const initialSplit = !noSplit && (boot.sharded || isShardedEmitCapable(rootDir, boot.path));
+    let emitted = await tryEmit(boot.path, initialSplit);
+    if ((emitted.res.error || emitted.res.status !== 0) && boot.escalated) {
+      process.stderr.write(`ignite: escalated bootstrap failed for ${name}; falling back to tracked seed compiler.c\n`);
+      const seedLitec = ensureSeedBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
+      const seedSplit = !noSplit && isShardedEmitCapable(rootDir, seedLitec);
+      emitted = await tryEmit(seedLitec, seedSplit);
     }
-    if (hostTarget) compArgs.push('--target', hostTarget);
-    compArgs.push('--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath);
-    const compRes = await runSpawnAsync(
-      litecPath,
-      compArgs,
-      rootDir,
-    );
+    const compRes = emitted.res;
+    const useSplitC = emitted.usedSplit;
     if (compRes.error || compRes.status !== 0) {
       const detail = compRes.error ? compRes.error.message : (compRes.stderr || compRes.stdout).trim();
       throw new Error(`ignite: v2 C11 compile failed for ${name}: ${detail}`);
@@ -1236,7 +1604,16 @@ async function igniteToolAsync(
       artifactSha256: artSha,
       dependencies,
     };
-    writeFileSync(join(distDir, `${name}.provenance.json`), JSON.stringify(prov, null, 2) + '\n', 'utf8');
+    const provText = JSON.stringify(prov, null, 2) + '\n';
+    writeFileAtomic(join(distDir, `${name}.provenance.json`), provText);
+    try {
+      const sDir = join(sharedToolCacheConfigDir(rootDir, name, seed, ccInfo, ccOpt, flags), artSha);
+      copyFileAtomicWithSidecar(finalPath, join(sDir, name), 0o755);
+      writeFileAtomic(join(sDir, `${name}.provenance.json`), provText);
+    } catch {
+      // Non-fatal shared cache publish error.
+    }
+    flushStatHashIndex(rootDir);
     return { name, target: 'c', path: finalPath, sha256: artSha, rebuilt: true };
   } finally {
     releaseLock();
@@ -1297,6 +1674,7 @@ async function main(): Promise<void> {
     const seed = readSeedInfo(rootDir);
     const ccInfo = resolveCc();
     const built = await igniteTool(rootDir, entryTool, ccInfo, seed, envFlags, false, false);
+    flushStatHashIndex(rootDir);
     const res = spawnSync(built.path, rawArgs, {
       stdio: 'inherit',
       env: { ...process.env, LITE_NODE: process.execPath },
@@ -1481,7 +1859,7 @@ async function main(): Promise<void> {
     rmSync(join(rootDir, 'dist/bootstrap'), { recursive: true, force: true });
   }
 
-  const litecPath = ensureBootstrapCompiler(rootDir, ccInfo, seed, buildFlags, force);
+  const boot = ensureBootstrapCompiler(rootDir, ccInfo, seed, buildFlags, force);
 
   const allTools = listToolNames(rootDir);
   const allSet = new Set(allTools);
@@ -1509,7 +1887,7 @@ async function main(): Promise<void> {
         if (idx >= targets.length) break;
         try {
           results[idx] = await igniteToolAsync(
-            rootDir, targets[idx]!, ccInfo, seed, buildFlags, force, allowSkipExternal, litecPath,
+            rootDir, targets[idx]!, ccInfo, seed, buildFlags, force, allowSkipExternal, boot,
           );
         } catch (err) {
           if (firstError === null) firstError = err;
@@ -1528,6 +1906,7 @@ async function main(): Promise<void> {
     if (tst.status !== 0) process.exit(tst.status ?? 1);
   }
 
+  flushStatHashIndex(rootDir);
   if (jsonOutput) {
     const emitted = results
       .filter((r) => r.target !== 'skipped' || skipExternal)
