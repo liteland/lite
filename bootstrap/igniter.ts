@@ -231,9 +231,16 @@ async function acquireHeavyBuildLockAsync(label: string): Promise<() => void> {
   };
 }
 
+type SeedShardEntry = Readonly<{
+  path: string;
+  sha256: string;
+}>;
+
 type SeedInfo = Readonly<{
   compilerVersion: string;
   cArtifactSha256: string;
+  cBundleSha256: string;
+  cShards: readonly SeedShardEntry[];
   wasmArtifactSha256: string;
   sourceSha256: string;
 }>;
@@ -593,6 +600,94 @@ function readSeedField(text: string, key: string): string {
   return m?.[1] ?? '';
 }
 
+function isSha256Hex64(s: string): boolean {
+  return /^[0-9a-f]{64}$/.test(s);
+}
+
+function isValidShardRelPath(relPath: string): boolean {
+  if (
+    !relPath.startsWith('c/') ||
+    !relPath.endsWith('.c.seed') ||
+    relPath.startsWith('/') ||
+    relPath.includes('..') ||
+    relPath.includes('\\')
+  ) {
+    return false;
+  }
+  const rest = relPath.slice(2);
+  return rest.length > '.c.seed'.length && !rest.includes('/');
+}
+
+function computeCanonicalBundleSha256(shards: readonly SeedShardEntry[]): string {
+  const sorted = [...shards].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const lines = sorted.map((s) => `${s.path}:${s.sha256}\n`).join('');
+  return sha256Bytes(lines);
+}
+
+function resolveSeedCcOpt(): string {
+  const raw = (process.env['LITE_SEED_CC_OPT'] ?? '').trim().toLowerCase();
+  if (!raw || raw === 'o2' || raw === '-o2') return '-O2';
+  if (raw === 'o3' || raw === '-o3') return '-O3';
+  throw new Error(`ignite: invalid LITE_SEED_CC_OPT value "${raw}" (expected O2 or O3)`);
+}
+
+function parseSeedCShardsArray(raw: string): SeedShardEntry[] {
+  const m = /"cShards"\s*:\s*\[/.exec(raw);
+  if (!m) {
+    throw new Error('ignite: missing cShards array in bootstrap/seed.ts');
+  }
+  const start = m.index + m[0].length - 1;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let end = -1;
+  for (let i = start; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end < 0) {
+    throw new Error('ignite: unterminated cShards array in bootstrap/seed.ts');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch (err) {
+    throw new Error(`ignite: invalid cShards JSON in bootstrap/seed.ts: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('ignite: cShards in bootstrap/seed.ts must be a non-empty array');
+  }
+  const out: SeedShardEntry[] = [];
+  for (let i = 0; i < parsed.length; i += 1) {
+    const ent = parsed[i] as { path?: unknown; sha256?: unknown } | null;
+    if (!ent || typeof ent !== 'object' || typeof ent.path !== 'string' || typeof ent.sha256 !== 'string') {
+      throw new Error(`ignite: invalid cShards[${i}] entry in bootstrap/seed.ts`);
+    }
+    if (!isValidShardRelPath(ent.path)) {
+      throw new Error(`ignite: invalid cShards[${i}].path "${ent.path}" in bootstrap/seed.ts`);
+    }
+    if (!isSha256Hex64(ent.sha256)) {
+      throw new Error(`ignite: invalid cShards[${i}].sha256 in bootstrap/seed.ts`);
+    }
+    out.push({ path: ent.path, sha256: ent.sha256 });
+  }
+  return out;
+}
+
 function readSeedInfo(rootDir: string): SeedInfo {
   const seedPath = join(rootDir, 'bootstrap/seed.ts');
   let raw: string;
@@ -602,17 +697,58 @@ function readSeedInfo(rootDir: string): SeedInfo {
     throw new Error(`ignite: cannot read ${seedPath}: ${err instanceof Error ? err.message : String(err)}`);
   }
   const cArtifactSha256 = readSeedField(raw, 'cArtifactSha256');
+  const cBundleSha256 = readSeedField(raw, 'cBundleSha256');
   const wasmArtifactSha256 = readSeedField(raw, 'wasmArtifactSha256');
   const sourceSha256 = readSeedField(raw, 'sourceSha256');
   const compilerVersion = readSeedField(raw, 'compilerVersion') || 'v2';
-  if (!cArtifactSha256 || !wasmArtifactSha256 || !sourceSha256) {
-    throw new Error('ignite: missing v2 seed hashes in bootstrap/seed.ts');
+  if (!cArtifactSha256 || !cBundleSha256 || !wasmArtifactSha256 || !sourceSha256) {
+    throw new Error('ignite: missing v2 seed hashes (including cBundleSha256) in bootstrap/seed.ts');
   }
-  const seedCHash = sha256File(join(rootDir, 'bootstrap/seeds/compiler.c'));
+  if (!isSha256Hex64(cBundleSha256)) {
+    throw new Error('ignite: invalid cBundleSha256 in bootstrap/seed.ts');
+  }
+  const seedsDir = join(rootDir, 'bootstrap/seeds');
+  const seedCHash = sha256File(join(seedsDir, 'compiler.c'));
   if (seedCHash !== cArtifactSha256) {
     throw new Error('ignite: bootstrap/seeds/compiler.c hash mismatch against seed.ts');
   }
-  return { compilerVersion, cArtifactSha256, wasmArtifactSha256, sourceSha256 };
+  const cShards = parseSeedCShardsArray(raw);
+  const shardSet = new Set<string>();
+  for (const s of cShards) {
+    if (shardSet.has(s.path)) {
+      throw new Error(`ignite: duplicate cShards entry "${s.path}" in bootstrap/seed.ts`);
+    }
+    shardSet.add(s.path);
+  }
+  const cDir = join(seedsDir, 'c');
+  if (!existsSync(cDir) || !statSync(cDir).isDirectory()) {
+    throw new Error('ignite: missing bootstrap/seeds/c directory');
+  }
+  const diskShards = readdirSync(cDir)
+    .filter((f) => f.endsWith('.c.seed'))
+    .map((f) => `c/${f}`);
+  for (const rel of diskShards) {
+    if (!shardSet.has(rel)) {
+      throw new Error(`ignite: unlisted shard file bootstrap/seeds/${rel}`);
+    }
+  }
+  if (diskShards.length !== shardSet.size) {
+    throw new Error(`ignite: bootstrap/seeds/c shard count mismatch (disk=${diskShards.length}, seed.ts=${shardSet.size})`);
+  }
+  for (const s of cShards) {
+    const abs = join(seedsDir, s.path);
+    const actual = sha256File(abs);
+    if (actual !== s.sha256) {
+      throw new Error(`ignite: shard hash mismatch for bootstrap/seeds/${s.path}`);
+    }
+  }
+  const computedBundle = computeCanonicalBundleSha256(cShards);
+  if (computedBundle !== cBundleSha256) {
+    throw new Error(
+      `ignite: bootstrap/seeds/c bundle hash mismatch (computed=${computedBundle}, seed.ts=${cBundleSha256})`,
+    );
+  }
+  return { compilerVersion, cArtifactSha256, cBundleSha256, cShards, wasmArtifactSha256, sourceSha256 };
 }
 
 type CcFamily = 'clang' | 'gcc' | 'msvc' | 'unknown';
@@ -1028,10 +1164,11 @@ async function compileShardsWithObjCacheAsync(
             nextIdx += 1;
             if (idx >= misses.length) break;
             const job = misses[idx]!;
+            const isCSeed = job.shardC.endsWith('.c.seed');
             const cArgs =
               ccInfo.family === 'msvc'
-                ? [...compileFlags, '/c', `/Fo:${job.tmpObj}`, job.shardC]
-                : [...compileFlags, '-c', job.shardC, '-o', job.tmpObj];
+                ? [...compileFlags, '/c', `/Fo:${job.tmpObj}`, ...(isCSeed ? ['/Tc'] : []), job.shardC]
+                : [...compileFlags, '-c', ...(isCSeed ? ['-x', 'c'] : []), job.shardC, '-o', job.tmpObj];
             const res = await runSpawnAsync(ccInfo.cc, cArgs, rootDir);
             if (res.error || res.status !== 0) {
               rmSync(job.tmpObj, { force: true });
@@ -1090,17 +1227,18 @@ type BootstrapCompiler = Readonly<{
   sharded: boolean;
 }>;
 
-function ensureSeedBootstrapCompiler(
+async function ensureSeedBootstrapCompiler(
   rootDir: string,
   ccInfo: CcInfo,
   seed: SeedInfo,
   flags: IgniteBuildFlags,
   force: boolean,
-): string {
+): Promise<string> {
   const bootDir = join(rootDir, 'dist/bootstrap');
   mkdirSync(bootDir, { recursive: true });
   const sharedBootRoot = join(resolveSharedCacheDir(rootDir), 'bootstrap');
   const hostTarget = resolveHostLiteTarget();
+  const seedCcOpt = resolveSeedCcOpt();
 
   const trackedWasm = join(rootDir, 'bootstrap/seeds/compiler.wasm');
   const distWasm = join(bootDir, 'compiler.wasm');
@@ -1111,7 +1249,7 @@ function ensureSeedBootstrapCompiler(
   const litecPath = join(bootDir, 'litec');
   const provPath = join(bootDir, 'litec.provenance.json');
   const bootKey = sha256Bytes(
-    `${seed.cArtifactSha256}\n${ccInfo.cc}\n${ccInfo.ccVersion}\n-O2\n${flags.sectionGc ? 'gc1' : 'gc0'}\n${flags.lto}\n${hostTarget}`,
+    `${seed.cArtifactSha256}\n${seed.cBundleSha256}\n${ccInfo.cc}\n${ccInfo.ccVersion}\n${seedCcOpt}\n${flags.sectionGc ? 'gc1' : 'gc0'}\n${flags.lto}\n${hostTarget}`,
   ).slice(0, 32);
   const sharedBootDir = join(sharedBootRoot, bootKey);
   const sharedLitec = join(sharedBootDir, 'litec');
@@ -1123,6 +1261,7 @@ function ensureSeedBootstrapCompiler(
       const provText = readFileSync(pPath, 'utf8');
       const prov = JSON.parse(provText) as {
         compilerCSha256?: unknown;
+        compilerCBundleSha256?: unknown;
         cc?: unknown;
         ccVersion?: unknown;
         ccOpt?: unknown;
@@ -1132,9 +1271,10 @@ function ensureSeedBootstrapCompiler(
       };
       if (
         prov.compilerCSha256 !== seed.cArtifactSha256 ||
+        prov.compilerCBundleSha256 !== seed.cBundleSha256 ||
         prov.cc !== ccInfo.cc ||
         prov.ccVersion !== ccInfo.ccVersion ||
-        prov.ccOpt !== '-O2' ||
+        prov.ccOpt !== seedCcOpt ||
         prov.sectionGc !== flags.sectionGc ||
         prov.lto !== flags.lto ||
         typeof prov.artifactSha256 !== 'string'
@@ -1163,25 +1303,25 @@ function ensureSeedBootstrapCompiler(
     }
   }
 
-  const seedCPath = join(rootDir, 'bootstrap/seeds/compiler.c');
+  const shardPaths = seed.cShards.map((s) => join(rootDir, 'bootstrap/seeds', s.path));
   const tmpBin = join(bootDir, `.litec.${process.pid}.tmp`);
-  const ccArgs = buildIgniteCcArgs(ccInfo, '-O2', flags, seedCPath, tmpBin);
-  const releaseLock = acquireHeavyBuildLockSync('igniter:bootstrap-litec');
-  const ccRes = (() => {
-    try {
-      return spawnSync(ccInfo.cc, ccArgs, {
-        cwd: rootDir,
-        encoding: 'utf8',
-        env: childEnvWithHeavyLock(),
-      });
-    } finally {
-      releaseLock();
-    }
-  })();
-  if (ccRes.error || ccRes.status !== 0) {
+  const releaseLock = await acquireHeavyBuildLockAsync('igniter:bootstrap-litec');
+  try {
+    await compileShardsWithObjCacheAsync(
+      rootDir,
+      shardPaths,
+      tmpBin,
+      ccInfo,
+      seedCcOpt,
+      flags,
+      hostTarget,
+      [],
+    );
+  } catch (err) {
     rmSync(tmpBin, { force: true });
-    const detail = ccRes.error ? ccRes.error.message : (ccRes.stderr || ccRes.stdout).trim();
-    throw new Error(`ignite: failed to build dist/bootstrap/litec: ${detail}`);
+    throw new Error(`ignite: failed to build dist/bootstrap/litec: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    releaseLock();
   }
   chmodSync(tmpBin, 0o755);
   const artSha = sha256File(tmpBin);
@@ -1194,9 +1334,12 @@ function ensureSeedBootstrapCompiler(
     JSON.stringify(
       {
         compilerCSha256: seed.cArtifactSha256,
+        compilerCBundleSha256: seed.cBundleSha256,
+        shardedC: true,
+        splitCDir: true,
         cc: ccInfo.cc,
         ccVersion: ccInfo.ccVersion,
-        ccOpt: '-O2',
+        ccOpt: seedCcOpt,
         sectionGc: flags.sectionGc,
         lto: flags.lto,
         artifactSha256: artSha,
@@ -1214,13 +1357,13 @@ function ensureSeedBootstrapCompiler(
   return litecPath;
 }
 
-function ensureBootstrapCompiler(
+async function ensureBootstrapCompiler(
   rootDir: string,
   ccInfo: CcInfo,
   seed: SeedInfo,
   flags: IgniteBuildFlags,
   force: boolean,
-): BootstrapCompiler {
+): Promise<BootstrapCompiler> {
   const bootDir = join(rootDir, 'dist/bootstrap');
   mkdirSync(bootDir, { recursive: true });
   const trackedWasm = join(rootDir, 'bootstrap/seeds/compiler.wasm');
@@ -1236,8 +1379,8 @@ function ensureBootstrapCompiler(
       return { path: escalated.path, escalated: true, sharded: escalated.sharded };
     }
   }
-  const seedLitec = ensureSeedBootstrapCompiler(rootDir, ccInfo, seed, flags, force);
-  return { path: seedLitec, escalated: false, sharded: false };
+  const seedLitec = await ensureSeedBootstrapCompiler(rootDir, ccInfo, seed, flags, force);
+  return { path: seedLitec, escalated: false, sharded: true };
 }
 
 function resolveHostLiteTarget(): string {
@@ -1272,6 +1415,7 @@ function validateToolCachePaths(
       sectionGc?: unknown;
       lto?: unknown;
       compilerArtifactSha256?: unknown;
+      compilerCBundleSha256?: unknown;
       artifactSha256?: unknown;
       dependencies?: unknown;
     };
@@ -1290,6 +1434,7 @@ function validateToolCachePaths(
       prov.sectionGc !== flags.sectionGc ||
       prov.lto !== flags.lto ||
       prov.compilerArtifactSha256 !== seed.cArtifactSha256 ||
+      prov.compilerCBundleSha256 !== seed.cBundleSha256 ||
       typeof prov.artifactSha256 !== 'string' ||
       !Array.isArray(prov.dependencies) ||
       prov.dependencies.length === 0
@@ -1319,7 +1464,7 @@ function sharedToolCacheConfigDir(rootDir: string, name: string, seed: SeedInfo,
   const srcSha = sha256FileIndexed(rootDir, join(rootDir, 'tools/src', `${name}.lts`)) ?? '';
   const hostTarget = resolveHostLiteTarget();
   const key = sha256Bytes(
-    `${name}\n${hostTarget}\n${ccInfo.cc}\n${ccInfo.ccVersion}\n${ccOpt}\n${flags.sectionGc ? 'gc1' : 'gc0'}\n${flags.lto}\n${seed.cArtifactSha256}\n${srcSha}`,
+    `${name}\n${hostTarget}\n${ccInfo.cc}\n${ccInfo.ccVersion}\n${ccOpt}\n${flags.sectionGc ? 'gc1' : 'gc0'}\n${flags.lto}\n${seed.cArtifactSha256}\n${seed.cBundleSha256}\n${srcSha}`,
   ).slice(0, 32);
   return join(resolveSharedCacheDir(rootDir), 'tools', name, key);
 }
@@ -1409,7 +1554,7 @@ async function igniteTool(
     }
   }
 
-  const boot = ensureBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
+  const boot = await ensureBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
   mkdirSync(join(rootDir, 'dist/tools'), { recursive: true });
   return igniteToolAsync(rootDir, name, ccInfo, seed, flags, force, allowSkipExternal, boot);
 }
@@ -1509,14 +1654,18 @@ async function igniteToolAsync(
       }
       if (hostTarget) compArgs.push('--target', hostTarget);
       compArgs.push('--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath);
-      let res = await runSpawnAsync(compilerPath, compArgs, rootDir);
+      const runEmit = async (args: string[]): Promise<SpawnResult> =>
+        process.platform === 'linux'
+          ? runSpawnAsync('/bin/sh', ['-c', 'ulimit -s 65536 2>/dev/null || true; exec "$@"', 'lite-emit', compilerPath, ...args], rootDir)
+          : runSpawnAsync(compilerPath, args, rootDir);
+      let res = await runEmit(compArgs);
       if (allowSplit && (res.error || res.status !== 0)) {
         rmSync(splitCDir, { recursive: true, force: true });
         mkdirSync(splitCDir, { recursive: true });
         const fallbackArgs: string[] = [toolLiteOpt, '--emit=c', '--split-c-dir', splitCDir];
         if (hostTarget) fallbackArgs.push('--target', hostTarget);
         fallbackArgs.push('--root', rootDir, '--deps-out', depsTxt, srcPath, '-o', cPath);
-        res = await runSpawnAsync(compilerPath, fallbackArgs, rootDir);
+        res = await runEmit(fallbackArgs);
       }
       return { res, usedSplit: allowSplit };
     };
@@ -1525,7 +1674,7 @@ async function igniteToolAsync(
     let emitted = await tryEmit(boot.path, initialSplit);
     if ((emitted.res.error || emitted.res.status !== 0) && boot.escalated) {
       process.stderr.write(`ignite: escalated bootstrap failed for ${name}; falling back to tracked seed compiler.c\n`);
-      const seedLitec = ensureSeedBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
+      const seedLitec = await ensureSeedBootstrapCompiler(rootDir, ccInfo, seed, flags, false);
       const seedSplit = !noSplit && isShardedEmitCapable(rootDir, seedLitec);
       emitted = await tryEmit(seedLitec, seedSplit);
     }
@@ -1600,6 +1749,7 @@ async function igniteToolAsync(
       sectionGc: flags.sectionGc,
       lto: flags.lto,
       compilerArtifactSha256: seed.cArtifactSha256,
+      compilerCBundleSha256: seed.cBundleSha256,
       compilerSourceSha256: seed.sourceSha256,
       artifactSha256: artSha,
       dependencies,
@@ -1859,7 +2009,7 @@ async function main(): Promise<void> {
     rmSync(join(rootDir, 'dist/bootstrap'), { recursive: true, force: true });
   }
 
-  const boot = ensureBootstrapCompiler(rootDir, ccInfo, seed, buildFlags, force);
+  const boot = await ensureBootstrapCompiler(rootDir, ccInfo, seed, buildFlags, force);
 
   const allTools = listToolNames(rootDir);
   const allSet = new Set(allTools);
