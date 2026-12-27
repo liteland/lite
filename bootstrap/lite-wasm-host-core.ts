@@ -575,6 +575,7 @@ export function createLiteHostCore(opts: LiteHostCoreOpts) {
     proc_reset(): void {},
     proc_push_arg(): void {},
     proc_push_env(): void {},
+    proc_run_exec_flat(): bigint { return -1n; },
     proc_run_bytes_exec_flat(): bigint { return -1n; },
     pool_cpu_count(): bigint { return 1n; },
     host_surf_open(tp: number | bigint, tl: number | bigint, w: number | bigint, h: number | bigint): bigint {
